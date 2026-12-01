@@ -28,28 +28,53 @@ object PromptEcho {
         return false
     }
 
-    /** 文の終わりに付いた「grok、グロック、キオクシア、ミルトコ」のような辞書の言葉の並び（2つ以上）を切り落とす */
-    fun stripTrailing(text: String, dictWords: List<String>): String {
-        val dict = words(dictWords).sortedByDescending { it.length }
-        if (dict.isEmpty()) return text
-        var end = text.length
-        var cut = text.length
-        var count = 0
-        while (true) {
-            var e = end
-            while (e > 0 && SEP.matches(text[e - 1].toString())) e--
-            val w = dict.firstOrNull { e - it.length >= 0 && text.regionMatches(e - it.length, it, 0, it.length) } ?: break
-            val start = e - w.length
-            // 区切りの無い所（「ニュースグロック」など、言葉の途中）では止める
-            if (start > 0 && !SEP.matches(text[start - 1].toString())) {
-                // 最初の1語目の前は本文。本文の直後に区切り無しで付くことは無いので止める
-                break
+    /**
+     * 文のどこにあっても、辞書の言葉を辞書の順のまま2つ以上「、」で並べた所（prompt の写し）を消す。
+     * 2026-12-01 駿平さん「単語リストに入れたやつをランダムなタイミングで貼り付けるのほんとやめてほしい。特にスマホ」:
+     * 0.9.87 の後も履歴に「…大丈夫だわ、それは。grok、グロック、キオクシア、ミルトコみんなが君を…」
+     * 「…必要ないよ。 grok、グロック、キオクシア、ミルトコ明日どんな感じで…」。文末ではなく文の途中に、
+     * 次の本文とくっついて出ていたので、文末だけを切る stripTrailing では消えなかった。
+     * 本当に言った「ミルトコ、キオクシアは会社」のような物を消さないよう、並びの前は文頭か区切りに限り、
+     * 言葉は辞書に書いた順に続いている時だけ消す。
+     */
+    fun stripList(text: String, dictWords: List<String>): String {
+        val order = dictWords.map { it.trim() }.filter { it.isNotEmpty() }
+        if (order.size < 2) return text
+        val sb = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            val atBoundary = i == 0 || SEP.matches(text[i - 1].toString())
+            var runEnd = -1
+            if (atBoundary) {
+                for (k in order.indices) {
+                    if (!text.startsWith(order[k], i)) continue
+                    var pos = i + order[k].length
+                    var idx = k
+                    var count = 1
+                    var lastEnd = pos
+                    while (idx + 1 < order.size) {
+                        var p = pos
+                        while (p < text.length && text[p] in "、,， 　") p++
+                        if (p == pos || !text.startsWith(order[idx + 1], p)) break
+                        idx++; count++
+                        pos = p + order[idx].length
+                        lastEnd = pos
+                    }
+                    if (count >= 2 && lastEnd > runEnd) runEnd = lastEnd
+                }
             }
-            count++
-            cut = start
-            end = start
+            if (runEnd > 0) {
+                // 前に付いた空白と、後ろに続く「、」・空白も一緒に消す
+                while (sb.isNotEmpty() && sb.last().isWhitespace()) sb.setLength(sb.length - 1)
+                i = runEnd
+                while (i < text.length && text[i] in "、,， 　") i++
+                continue
+            }
+            sb.append(text[i]); i++
         }
-        if (count < 2) return text
-        return text.substring(0, cut).trimEnd { it.isWhitespace() || it in "、,，" }
+        return sb.toString().trim()
     }
+
+    /** 以前の名前（文末の並びを切る）。今は stripList で文のどこでも消す */
+    fun stripTrailing(text: String, dictWords: List<String>): String = stripList(text, dictWords)
 }
