@@ -20,6 +20,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 class InputAccessibilityService : AccessibilityService() {
     companion object {
         const val ACTION_PASTE = "com.shunp.vitmobile.ACTION_PASTE"
+        const val ACTION_DEBUG_INSERT = "com.shunp.vitmobile.DEBUG_INSERT"
         const val EXTRA_TEXT = "text"
         const val CLAUDE_PACKAGE = "com.anthropic.claude"
         private const val TAG = "VIT_ACC"
@@ -177,6 +178,14 @@ class InputAccessibilityService : AccessibilityService() {
         }
     }
     private val debugSidebarReceiver = DebugSidebarTargetReceiver()
+    /** 試験用（debug ビルドだけ）: 録音なしで、話した文と同じ道（挿入→自動送信）を通す */
+    private val debugInsertReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!BuildConfig.DEBUG || intent.action != ACTION_DEBUG_INSERT) return
+            val t = intent.getStringExtra("text")?.take(200) ?: return
+            handler.post { pasteOrSetText(t) }
+        }
+    }
     private var shizukuSwipe: ShizukuSwipeMonitor? = null
     private val secureApps by lazy { SecureAppsController.get(this) }
     private val recoverSecureForeground = object : Runnable {
@@ -201,11 +210,15 @@ class InputAccessibilityService : AccessibilityService() {
         instance = this
         if (BuildConfig.DEBUG) {
             val debugFilter = IntentFilter(DebugSidebarTargetReceiver.ACTION)
+            val insertFilter = IntentFilter(ACTION_DEBUG_INSERT)
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(debugSidebarReceiver, debugFilter, Context.RECEIVER_EXPORTED)
+                registerReceiver(debugInsertReceiver, insertFilter, Context.RECEIVER_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 registerReceiver(debugSidebarReceiver, debugFilter)
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(debugInsertReceiver, insertFilter)
             }
         }
         configureSidebarObservation()
@@ -227,6 +240,7 @@ class InputAccessibilityService : AccessibilityService() {
         shizukuSwipe = null
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         if (BuildConfig.DEBUG) try { unregisterReceiver(debugSidebarReceiver) } catch (_: Exception) {}
+        if (BuildConfig.DEBUG) try { unregisterReceiver(debugInsertReceiver) } catch (_: Exception) {}
         cancelSidebarSwipe()
         hideFreezeFrame(0)
         isSidebarObservationEnabled = false
@@ -1157,7 +1171,7 @@ class InputAccessibilityService : AccessibilityService() {
         recoverLastInput()?.let { return it }
         val root = findAppRoot() ?: return null
         val pkg = root.packageName?.toString()
-        if (!Prefs.isAutoEnterApp(this, pkg)) return null
+        if (!Prefs.isAutoEnterApp(this, GeminiHost.appPackage(pkg, root))) return null
         val n = bottomInput(root) ?: return null
         n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
@@ -1349,7 +1363,7 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private fun maybeSendEnter(node: AccessibilityNodeInfo, inserted: String, before: List<Spot>) {
         val pkg = node.packageName?.toString() ?: currentPackage()
-        if (!Prefs.isAutoEnter(this, pkg)) {
+        if (!Prefs.isAutoEnter(this, GeminiHost.appPackage(pkg, node))) {
             Log.d(TAG, "auto enter: skip (not target) pkg=$pkg")
             return
         }
