@@ -119,6 +119,14 @@
         </receiver>
 
         <receiver
+            android:name=".DebugTranscribeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.shunp.vitmobile.DEBUG_TRANSCRIBE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
             android:name=".UpdateInstallReceiver"
             android:exported="false" />
 

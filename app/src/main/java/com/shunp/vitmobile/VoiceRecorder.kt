@@ -124,10 +124,36 @@ class VoiceRecorder(private val ctx: Context) {
      * その区間だけ捨てる（2026-08-20）。
      */
     private fun textFromVerbose(json: JSONObject, dictWords: List<String> = emptyList(), prompt: String? = null): String {
-        val whole = json.optString("text").trim()
         val segments = json.optJSONArray("segments")
-            ?: return RomajiFilter.filterText(PromptEcho.stripTrailing(whole, dictWords))
-        val sb = StringBuilder()
+            ?: return finishText(json.optString("text").trim(), dictWords)
+        return finishText(GapFill.merge(keptSegments(json, dictWords, prompt)), dictWords)
+    }
+
+    private fun finishText(joined: String, dictWords: List<String>): String =
+        // 同じ内容のローマ字の文と、その後の同じ文の繰り返しを捨てる（2026-11-21 「sake mirin、sato wo…」）
+        RomajiFilter.filterText(PromptEcho.stripTrailing(joined.trim(), dictWords))
+
+    /** Whisper の区間の時刻（秒） */
+    private fun segmentSpans(json: JSONObject): List<GapFill.Span> {
+        val segments = json.optJSONArray("segments") ?: return emptyList()
+        val out = ArrayList<GapFill.Span>()
+        for (i in 0 until segments.length()) {
+            val seg = segments.optJSONObject(i) ?: continue
+            out.add(GapFill.Span(seg.optDouble("start", 0.0), seg.optDouble("end", 0.0)))
+        }
+        return out
+    }
+
+    /** 捨てる区間を除いた (開始秒, 文) の並び。offsetSec は切り出した録音の元の位置 */
+    private fun keptSegments(
+        json: JSONObject, dictWords: List<String>, prompt: String?, offsetSec: Double = 0.0
+    ): List<Pair<Double, String>> {
+        val segments = json.optJSONArray("segments")
+        if (segments == null) {
+            val whole = json.optString("text").trim()
+            return if (whole.isEmpty()) emptyList() else listOf(offsetSec to whole)
+        }
+        val sb = ArrayList<Pair<Double, String>>()
         for (i in 0 until segments.length()) {
             val seg = segments.optJSONObject(i) ?: continue
             val t = seg.optString("text").trim()
@@ -152,11 +178,9 @@ class VoiceRecorder(private val ctx: Context) {
                 android.util.Log.d("VIT", "drop prompt-echo segment: $t")
                 continue
             }
-            sb.append(t)
+            sb.add((offsetSec + seg.optDouble("start", 0.0)) to t)
         }
-        val joined = PromptEcho.stripTrailing(sb.toString().trim(), dictWords)
-        // 同じ内容のローマ字の文と、その後の同じ文の繰り返しを捨てる（2026-11-21 「sake mirin、sato wo…」）
-        return RomajiFilter.filterText(joined)
+        return sb
     }
 
     /**
@@ -371,7 +395,7 @@ class VoiceRecorder(private val ctx: Context) {
         val voiced = VoiceGate.voicedMs(samples)
         scope.launch {
             try {
-                finishTranscript(file, recStart, voiced, insertReady = true, onResult = onResult)
+                finishTranscript(file, recStart, voiced, insertReady = true, onResult = onResult, amps = samples)
             } finally {
                 busyPaths.remove(file.absolutePath)
             }
@@ -391,10 +415,11 @@ class VoiceRecorder(private val ctx: Context) {
         recStart: Long,
         voicedMs: Long,
         insertReady: Boolean,
-        onResult: (String?) -> Unit
+        onResult: (String?) -> Unit,
+        amps: List<Int> = emptyList()
     ) {
         var apiFailed = false
-        var text = transcribe(file)
+        var text = transcribe(file, amps)
         if (text == null) apiFailed = true
         val ts = if (recStart > 0) recStart else System.currentTimeMillis()
         if (!text.isNullOrBlank()) {
@@ -427,7 +452,7 @@ class VoiceRecorder(private val ctx: Context) {
                 delay(2000)
                 val st = PendingRec.load(ctx)
                 if (st != null && st.path == file.absolutePath && file.exists()) {
-                    finishTranscript(file, recStart, voicedMs, insertReady = false, onResult = onResult)
+                    finishTranscript(file, recStart, voicedMs, insertReady = false, onResult = onResult, amps = amps)
                     return
                 }
             }
@@ -497,7 +522,8 @@ class VoiceRecorder(private val ctx: Context) {
                 finishTranscript(
                     file, st.startMs, VoiceGate.voicedMs(st.amps),
                     insertReady = false,
-                    onResult = {}
+                    onResult = {},
+                    amps = st.amps
                 )
             } finally {
                 recovering = false
@@ -512,37 +538,81 @@ class VoiceRecorder(private val ctx: Context) {
         android.util.Log.d("VIT", "recovery pending text -> history")
     }
 
-    private suspend fun transcribe(file: File): String? = withContext(Dispatchers.IO) {
+    /**
+     * 書き起こし。Whisper が途中の声を飛ばした所（GapFill）は、その所だけ切り出して送り直す（2026-12-02）。
+     * dropForTestSec は試験用: その時刻を含む区間を Whisper が返さなかった物として扱う。
+     */
+    internal suspend fun transcribe(
+        file: File, amps: List<Int> = emptyList(), dropForTestSec: Double? = null
+    ): String? = withContext(Dispatchers.IO) {
         val key = Prefs.getGroqKey(ctx)
         if (key.isNullOrBlank()) { return@withContext null }
 
         val dict = Prefs.getDictionary(ctx).trim()
+        val dictLines = dict.lines()
+        // 辞書の言葉だけ（カタカナばかり）を渡すと、Whisper が書き方をまねてカタカナで書き起こす（2026-11-20）。
+        // PC 版と同じく、直前の発言（30分以内）＋辞書の言葉を「、」でつないだ物にする（WhisperPrompt）
+        val prev = try {
+            Prefs.getHistory(ctx).maxByOrNull { it.first }
+                ?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.second
+        } catch (_: Throwable) { null }
+        val prompt = WhisperPrompt.build(prev, dictLines)
+        val json = groqVerbose(file, key, prompt) ?: return@withContext null
+        if (amps.isEmpty() || json.optJSONArray("segments") == null) {
+            return@withContext textFromVerbose(json, dictLines, prompt)
+        }
+        val durSec = Mp4Cut.durationSec(file) ?: return@withContext textFromVerbose(json, dictLines, prompt)
+        var spans = segmentSpans(json)
+        val pieces = keptSegments(json, dictLines, prompt).toMutableList()
+        if (dropForTestSec != null) {
+            val hit = spans.filter { dropForTestSec >= it.start && dropForTestSec <= it.end }
+            spans = spans - hit.toSet()
+            pieces.removeAll { p -> hit.any { kotlin.math.abs(p.first - it.start) < 0.01 } }
+            android.util.Log.d("VIT", "test: dropped ${hit.size} segment(s) at $dropForTestSec")
+        }
+        val gaps = GapFill.findGaps(spans, durSec, amps)
+        for (g in gaps) {
+            val part = File(ctx.cacheDir, "gap-${System.nanoTime()}.m4a")
+            try {
+                if (!Mp4Cut.cut(file, (g.start * 1e6).toLong(), (g.end * 1e6).toLong(), part)) {
+                    android.util.Log.d("VIT", "gap cut failed ${g.start}-${g.end}")
+                    continue
+                }
+                val before = GapFill.merge(pieces.filter { it.first < g.start })
+                val p2 = WhisperPrompt.build(before.ifBlank { prev }, dictLines)
+                val j2 = groqVerbose(part, key, p2) ?: continue
+                val got = keptSegments(j2, dictLines, p2, g.start)
+                android.util.Log.d("VIT", "gap refill ${"%.1f".format(g.start)}-${"%.1f".format(g.end)}s: " +
+                    got.joinToString("") { it.second })
+                pieces.addAll(got)
+            } catch (e: Exception) {
+                android.util.Log.d("VIT", "gap refill failed: ${e.message}")
+            } finally {
+                try { part.delete() } catch (_: Exception) {}
+            }
+        }
+        finishText(GapFill.merge(pieces), dictLines)
+    }
+
+    /** Groq の Whisper に送る。large-v3 → 失敗時だけ turbo */
+    private fun groqVerbose(file: File, key: String, prompt: String): JSONObject? {
         // 2026-11-15 駿平さん「俺が喋った内容が全く違うように捉えられてることが多い」: PC の録音 90 本で比べると、
         // 意味が変わる食い違い 14 件のうち large-v3 が合っていたのが 10 件、turbo が 3 件（速さは同じ）。
         // large-v3 を先に使い、失敗（回数制限 429 はモデルごと・廃止・通信の失敗）の時だけ今までの turbo で送り直す。
         for (model in listOf("whisper-large-v3", "whisper-large-v3-turbo")) {
-            val builder = MultipartBody.Builder()
+            val body = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
-                .addFormDataPart(
-                    "file", file.name,
-                    file.asRequestBody("audio/m4a".toMediaType())
-                )
+                .addFormDataPart("file", file.name, file.asRequestBody("audio/m4a".toMediaType()))
                 .addFormDataPart("model", model)
                 .addFormDataPart("language", "ja")
                 .addFormDataPart("response_format", "verbose_json")
-            // 辞書の言葉だけ（カタカナばかり）を渡すと、Whisper が書き方をまねてカタカナで書き起こす（2026-11-20）。
-            // PC 版と同じく、直前の発言（30分以内）＋辞書の言葉を「、」でつないだ物にする（WhisperPrompt）
-            val prev = try {
-                Prefs.getHistory(ctx).maxByOrNull { it.first }
-                    ?.takeIf { System.currentTimeMillis() - it.first < 30 * 60_000L }?.second
-            } catch (_: Throwable) { null }
-            val prompt = WhisperPrompt.build(prev, dict.lines())
-            builder.addFormDataPart("prompt", prompt)
+                .addFormDataPart("prompt", prompt)
+                .build()
             val req = Request.Builder()
                 .url("https://api.groq.com/openai/v1/audio/transcriptions")
                 .header("Authorization", "Bearer $key")
                 .header("User-Agent", "VitMobile/0.1")
-                .post(builder.build())
+                .post(body)
                 .build()
             try {
                 val json = client.newCall(req).execute().use { resp ->
@@ -551,12 +621,12 @@ class VoiceRecorder(private val ctx: Context) {
                         null
                     } else JSONObject(resp.body?.string() ?: "{}")
                 }
-                if (json != null) return@withContext textFromVerbose(json, dict.lines(), prompt)
+                if (json != null) return json
             } catch (e: Exception) {
                 android.util.Log.d("VIT", "groq failed model=$model: ${e.message}")
             }
         }
-        null
+        return null
     }
 
     /**
