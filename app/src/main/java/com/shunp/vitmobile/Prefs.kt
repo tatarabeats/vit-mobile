@@ -200,11 +200,22 @@ object Prefs {
         "com.openai.chatgpt",
         "com.google.android.apps.bard",
         "ai.perplexity.app.android",
+        "ai.x.grok",
     ).joinToString("\n")
 
-    fun getAutoEnterPackages(ctx: Context): String =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_AUTO_ENTER, DEFAULT_AUTO_ENTER) ?: DEFAULT_AUTO_ENTER
+    fun getAutoEnterPackages(ctx: Context): String {
+        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val cur = sp.getString(KEY_AUTO_ENTER, DEFAULT_AUTO_ENTER) ?: DEFAULT_AUTO_ENTER
+        // 2026-12-02 駿平さん「TwitterXのグロック…自動入力自動送信がされるといいな」: Grok アプリを1回だけ一覧に足す
+        // （X の中の Grok も GeminiHost が ai.x.grok に読み替える）。外したらそのまま
+        if (!sp.getBoolean("auto_enter_added_grok_20261202", false)) {
+            val next = if (cur.lineSequence().any { it.trim().equals("ai.x.grok", true) }) cur
+                else cur.trimEnd() + "\nai.x.grok"
+            sp.edit().putString(KEY_AUTO_ENTER, next).putBoolean("auto_enter_added_grok_20261202", true).apply()
+            return next
+        }
+        return cur
+    }
 
     fun setAutoEnterPackages(ctx: Context, text: String) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
