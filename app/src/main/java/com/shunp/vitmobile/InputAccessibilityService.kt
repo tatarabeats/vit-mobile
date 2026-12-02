@@ -183,6 +183,7 @@ class InputAccessibilityService : AccessibilityService() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!BuildConfig.DEBUG || intent.action != ACTION_DEBUG_INSERT) return
             val t = intent.getStringExtra("text")?.take(200) ?: return
+            debugDryRun = intent.getBooleanExtra("dry", false)
             handler.post { pasteOrSetText(t) }
         }
     }
@@ -1363,7 +1364,19 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private fun maybeSendEnter(node: AccessibilityNodeInfo, inserted: String, before: List<Spot>) {
         val pkg = node.packageName?.toString() ?: currentPackage()
-        if (!Prefs.isAutoEnter(this, GeminiHost.appPackage(pkg, node))) {
+        val asApp = GeminiHost.appPackage(pkg, node)
+        if (debugDryRun) {
+            // 試験用（debug ビルドだけ）: 送らずに、送る対象と判定したかだけ残して入力欄を空に戻す
+            debugDryRun = false
+            diag("dry-run: target=${Prefs.isAutoEnter(this, asApp)} pkg=$pkg as=$asApp")
+            handler.postDelayed({
+                val b = android.os.Bundle()
+                b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                refreshed(node).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+            }, 300)
+            return
+        }
+        if (!Prefs.isAutoEnter(this, asApp)) {
             Log.d(TAG, "auto enter: skip (not target) pkg=$pkg")
             return
         }
@@ -1407,6 +1420,7 @@ class InputAccessibilityService : AccessibilityService() {
     }
 
     private var autoEnterSession = 0
+    private var debugDryRun = false
 
     /** 入力欄にまだ挿入した文字が残っているか（残っていれば未送信） */
     private fun inputStillHas(fallback: AccessibilityNodeInfo, probe: String): Boolean {
