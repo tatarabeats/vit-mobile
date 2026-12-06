@@ -182,6 +182,12 @@ class InputAccessibilityService : AccessibilityService() {
     private val debugInsertReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (!BuildConfig.DEBUG || intent.action != ACTION_DEBUG_INSERT) return
+            // 試験用: カードアプリの間は PC から操作できない（デバッグが切れる）ので、VIT が N 秒後にホームへ戻す
+            val homeAfter = intent.getLongExtra("home_after", 0L)
+            if (homeAfter > 0) {
+                handler.postDelayed({ diag("secure-test: home"); performGlobalAction(GLOBAL_ACTION_HOME) }, homeAfter)
+                return
+            }
             val t = intent.getStringExtra("text")?.take(200) ?: return
             debugDryRun = intent.getBooleanExtra("dry", false)
             handler.post { pasteOrSetText(t) }
@@ -324,6 +330,10 @@ class InputAccessibilityService : AccessibilityService() {
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             || e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             updateSidebarForeground(sidebarWindowPackage())
+            // カードアプリが起動直後に出す画面（「USB デバッグが…」など）の文字を記録する（何を見て閉じたか調べる用）
+            if (ep != null && Prefs.isSecureApp(this, ep)) {
+                diag("secure-window $ep ${e.className} ${e.text?.joinToString("|")?.take(200)}")
+            }
             observeSecureForeground(e.packageName?.toString(), e.windowId)
             if (e.packageName == "moe.shizuku.privileged.api") learnShizukuAuth()
             return
