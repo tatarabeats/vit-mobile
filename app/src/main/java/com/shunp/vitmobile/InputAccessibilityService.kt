@@ -1172,7 +1172,11 @@ class InputAccessibilityService : AccessibilityService() {
         recoverLastInput()?.let { return it }
         val root = findAppRoot() ?: return null
         val pkg = root.packageName?.toString()
-        if (!Prefs.isAutoEnterApp(this, GeminiHost.appPackage(pkg, root))) return null
+        val asApp = GeminiHost.appPackage(pkg, root)
+        if (!Prefs.isAutoEnterApp(this, asApp)) {
+            if (pkg != asApp || GeminiHost.isHost(pkg)) diag("insert: not target pkg=$pkg as=$asApp")
+            return null
+        }
         val n = bottomInput(root) ?: run {
             expandCollapsedBar(root, pkg)
             return null
@@ -1193,7 +1197,10 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private fun expandCollapsedBar(root: AccessibilityNodeInfo, pkg: String?) {
         if (android.os.SystemClock.uptimeMillis() - collapsedBarOpenedAt < 2500) return
-        val bar = findById(root, GeminiHost.COLLAPSED_BARS) ?: return
+        val bar = findById(root, GeminiHost.COLLAPSED_BARS) ?: run {
+            diag("insert: no editable and no folded bar pkg=$pkg")
+            return
+        }
         val r = Rect()
         bar.getBoundsInScreen(r)
         if (r.isEmpty) return

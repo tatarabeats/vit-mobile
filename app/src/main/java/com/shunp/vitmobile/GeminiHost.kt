@@ -71,6 +71,8 @@ object GeminiHost {
         return pkg
     }
 
+    fun isHost(pkg: String?): Boolean = RULES.any { it.hosts(pkg) }
+
     /** node（入力欄、または画面の一番上）から読み替えた名前を返す */
     fun appPackage(pkg: String?, node: AccessibilityNodeInfo?): String? {
         if (node == null) return pkg
@@ -108,7 +110,7 @@ object GeminiHost {
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var seen = 0
-        val limit = if (byLabel) 2000 else 600
+        val limit = 3000
         while (stack.isNotEmpty() && seen < limit) {
             val n = stack.removeLast()
             seen++
