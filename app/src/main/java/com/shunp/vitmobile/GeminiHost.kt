@@ -24,6 +24,8 @@ object GeminiHost {
     const val X_APP = "com.twitter.android"
     const val GROK = "ai.x.grok"
     const val ANTIGRAVITY = "com.google.antigravity"
+    /** 押すと入力欄が開く、畳まれた帯（AI モードの答えの画面の「質問する」。2026-12-06 実機で確かめた） */
+    val COLLAPSED_BARS = listOf("searchbox_aim_search_bar")
     /** WebAPK を動かすブラウザー。WebAPK の画面はこの名前で届く */
     val BROWSERS = listOf("com.brave.browser_shunpei", "com.brave.browser", "com.android.chrome")
 

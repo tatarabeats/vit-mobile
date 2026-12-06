@@ -1173,11 +1173,51 @@ class InputAccessibilityService : AccessibilityService() {
         val root = findAppRoot() ?: return null
         val pkg = root.packageName?.toString()
         if (!Prefs.isAutoEnterApp(this, GeminiHost.appPackage(pkg, root))) return null
-        val n = bottomInput(root) ?: return null
+        val n = bottomInput(root) ?: run {
+            expandCollapsedBar(root, pkg)
+            return null
+        }
         n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         diag("insert: picked composer by itself pkg=$pkg")
         return n
+    }
+
+    /** 畳まれた入力欄を開いた時刻。開いた後は欄が出るまで少し長く待つ */
+    private var collapsedBarOpenedAt = 0L
+
+    /**
+     * Google アプリの AI モードは、答えが出た後の画面だと入力欄が「質問する」の帯に畳まれていて、
+     * 文字を入れられる欄が無い。帯を1回押して欄を開く（2026-12-06 駿平さん
+     * 「google検索のaiモードでも、ちゃんと入力されるようにしてほしいな」。12:29 に no input found）。
+     */
+    private fun expandCollapsedBar(root: AccessibilityNodeInfo, pkg: String?) {
+        if (android.os.SystemClock.uptimeMillis() - collapsedBarOpenedAt < 2500) return
+        val bar = findById(root, GeminiHost.COLLAPSED_BARS) ?: return
+        val r = Rect()
+        bar.getBoundsInScreen(r)
+        if (r.isEmpty) return
+        collapsedBarOpenedAt = android.os.SystemClock.uptimeMillis()
+        var c: AccessibilityNodeInfo? = bar
+        var depth = 0
+        while (c != null && depth < 4 && !c.isClickable) { c = c.parent; depth++ }
+        val clicked = c != null && c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (!clicked) tapAt(r.exactCenterX(), r.exactCenterY())
+        diag("insert: opened collapsed bar click=$clicked pkg=$pkg")
+    }
+
+    private fun findById(root: AccessibilityNodeInfo, ends: List<String>): AccessibilityNodeInfo? {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        while (stack.isNotEmpty() && seen < 3000) {
+            val n = stack.removeLast()
+            seen++
+            val id = n.viewIdResourceName
+            if (id != null && ends.any { id.endsWith(it) } && n.isVisibleToUser) return n
+            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
+        }
+        return null
     }
 
     /** 画面に見えている入力欄のうち一番下のもの（チャットの入力欄） */
@@ -1226,7 +1266,8 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val node = try { findTargetInput() } catch (_: Exception) { null }
         if (node == null) {
-            if (attempt < 6) {
+            val opening = android.os.SystemClock.uptimeMillis() - collapsedBarOpenedAt < 2500
+            if (attempt < 6 || (opening && attempt < 16)) {
                 handler.postDelayed({ insertWithRetry(text, direct, attempt + 1, expectPkg ?: nowPkg) }, 150)
                 return
             }
