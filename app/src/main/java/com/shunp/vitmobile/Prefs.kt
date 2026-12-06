@@ -201,6 +201,7 @@ object Prefs {
         "com.google.android.apps.bard",
         "ai.perplexity.app.android",
         "ai.x.grok",
+        GeminiHost.ANTIGRAVITY,
     ).joinToString("\n")
 
     fun getAutoEnterPackages(ctx: Context): String {
@@ -208,13 +209,17 @@ object Prefs {
         val cur = sp.getString(KEY_AUTO_ENTER, DEFAULT_AUTO_ENTER) ?: DEFAULT_AUTO_ENTER
         // 2026-12-02 駿平さん「TwitterXのグロック…自動入力自動送信がされるといいな」: Grok アプリを1回だけ一覧に足す
         // （X の中の Grok も GeminiHost が ai.x.grok に読み替える）。外したらそのまま
+        var list = cur
         if (!sp.getBoolean("auto_enter_added_grok_20261202", false)) {
-            val next = if (cur.lineSequence().any { it.trim().equals("ai.x.grok", true) }) cur
-                else cur.trimEnd() + "\nai.x.grok"
-            sp.edit().putString(KEY_AUTO_ENTER, next).putBoolean("auto_enter_added_grok_20261202", true).apply()
-            return next
+            if (list.lineSequence().none { it.trim().equals("ai.x.grok", true) }) list = list.trimEnd() + "\nai.x.grok"
+            sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_added_grok_20261202", true).apply()
         }
-        return cur
+        // 2026-12-06 駿平さん「アンチグラビティのアプリも自動で文字が入って送信されるようにしてほしい」: 1回だけ足す
+        if (!sp.getBoolean("auto_enter_added_antigravity_20261206", false)) {
+            if (list.lineSequence().none { it.trim().equals(GeminiHost.ANTIGRAVITY, true) }) list = list.trimEnd() + "\n" + GeminiHost.ANTIGRAVITY
+            sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_added_antigravity_20261206", true).apply()
+        }
+        return list
     }
 
     fun setAutoEnterPackages(ctx: Context, text: String) {

@@ -11,6 +11,10 @@ import android.view.accessibility.AccessibilityNodeInfo
  *   （2026-12-02 駿平さん「Google GeminiのAIモード、検索画面のところでも自動で入力して送信されるように」）。
  * - X の中の Grok（画面が GrokNativeChat）は Grok アプリ（ai.x.grok）として扱う。X の投稿・DM では送らない
  *   （同日「Xアプリの中のグロックと喋ってるときも自動入力自動送信」）。
+ * - 自作ブラウザー（Brave の作り直し）の中で動く Antigravity（antigravity.google.com の WebAPK）は
+ *   com.google.antigravity として扱う。Web の部品には名前（viewId）が無いので、ラベル（文字・説明・ヒント）で見る。
+ *   入力欄のラベルが "Message input" で、画面に "Antigravity" がある時だけ（2026-12-06 駿平さん
+ *   「アンチグラビティのアプリも自動で文字が入って送信されるようにしてほしい」）。
  * 部品の名前は 2026-12-02 に実機（Google アプリ・X）の画面で確かめた。
  */
 object GeminiHost {
@@ -18,8 +22,20 @@ object GeminiHost {
     const val GEMINI = "com.google.android.apps.bard"
     const val X_APP = "com.twitter.android"
     const val GROK = "ai.x.grok"
+    const val ANTIGRAVITY = "com.google.antigravity"
+    /** WebAPK を動かすブラウザー。WebAPK の画面はこの名前で届く */
+    val BROWSERS = listOf("com.brave.browser_shunpei", "com.brave.browser", "com.android.chrome")
 
-    private class Rule(val host: String, val target: String, val nodeMarks: List<String>, val screenMarks: List<String>)
+    /**
+     * byLabel = 部品名ではなくラベル（文字・説明・ヒント）で見る（Web の画面用）。
+     * needBoth = 入力欄の印と画面の印の両方が要る（ブラウザーの中のどのサイトでも送ってしまわないように）
+     */
+    private class Rule(val hosts: List<String>, val target: String, val nodeMarks: List<String>, val screenMarks: List<String>,
+                       val byLabel: Boolean = false, val needBoth: Boolean = false) {
+        constructor(host: String, target: String, nodeMarks: List<String>, screenMarks: List<String>) :
+            this(listOf(host), target, nodeMarks, screenMarks)
+        fun hosts(pkg: String?) = hosts.any { it.equals(pkg, ignoreCase = true) }
+    }
 
     private val RULES = listOf(
         Rule(GOOGLE_APP, GEMINI,
@@ -28,42 +44,72 @@ object GeminiHost {
         Rule(X_APP, GROK,
             nodeMarks = listOf("GrokNativeChat"),
             screenMarks = listOf("GrokNativeChat")),
+        Rule(BROWSERS, ANTIGRAVITY,
+            nodeMarks = listOf("Message input"),
+            screenMarks = listOf("Antigravity"),
+            byLabel = true, needBoth = true),
     )
 
     /** nodeIds = 入力欄とその親たちの部品名、screenIds = 画面全体の部品名 */
     fun mapPackage(pkg: String?, nodeIds: Sequence<String>, screenIds: Sequence<String> = emptySequence()): String? {
-        val rule = RULES.firstOrNull { it.host.equals(pkg, ignoreCase = true) } ?: return pkg
-        if (nodeIds.any { id -> rule.nodeMarks.any { id.contains(it) } }) return rule.target
-        if (screenIds.any { id -> rule.screenMarks.any { id.contains(it) } }) return rule.target
+        for (rule in RULES) {
+            if (!rule.hosts(pkg)) continue
+            val onNode = nodeIds.any { id -> rule.nodeMarks.any { id.contains(it) } }
+            if (rule.needBoth) {
+                // 入力欄そのものに印が無くても、画面の中に入力欄の印と画面の印の両方があればよい（入力欄を自分で選ぶ時）
+                val screenList = screenIds.toList()
+                val inputMark = onNode || screenList.any { id -> rule.nodeMarks.any { id.contains(it) } }
+                if (inputMark && screenList.any { id -> rule.screenMarks.any { id.contains(it) } }) return rule.target
+                continue
+            }
+            if (onNode) return rule.target
+            if (screenIds.any { id -> rule.screenMarks.any { id.contains(it) } }) return rule.target
+        }
         return pkg
     }
 
     /** node（入力欄、または画面の一番上）から読み替えた名前を返す */
     fun appPackage(pkg: String?, node: AccessibilityNodeInfo?): String? {
-        if (node == null || RULES.none { it.host.equals(pkg, ignoreCase = true) }) return pkg
-        return mapPackage(pkg, ancestors(node), screen(node))
+        if (node == null) return pkg
+        val rules = RULES.filter { it.hosts(pkg) }
+        if (rules.isEmpty()) return pkg
+        val byLabel = rules.any { it.byLabel }
+        return mapPackage(pkg, ancestors(node, byLabel), screen(node, byLabel))
     }
 
-    private fun ancestors(start: AccessibilityNodeInfo): Sequence<String> = sequence {
+    private fun names(n: AccessibilityNodeInfo, byLabel: Boolean): List<String> {
+        val out = ArrayList<String>(4)
+        n.viewIdResourceName?.let { out.add(it) }
+        if (byLabel) {
+            n.text?.toString()?.take(200)?.let { out.add(it) }
+            n.contentDescription?.toString()?.take(200)?.let { out.add(it) }
+            n.hintText?.toString()?.let { out.add(it) }
+            n.paneTitle?.toString()?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun ancestors(start: AccessibilityNodeInfo, byLabel: Boolean): Sequence<String> = sequence {
         var n: AccessibilityNodeInfo? = start
         var depth = 0
         while (n != null && depth < 40) {
-            n.viewIdResourceName?.let { yield(it) }
+            yieldAll(names(n, byLabel))
             n = n.parent
             depth++
         }
     }
 
-    private fun screen(start: AccessibilityNodeInfo): Sequence<String> = sequence {
+    private fun screen(start: AccessibilityNodeInfo, byLabel: Boolean): Sequence<String> = sequence {
         var root: AccessibilityNodeInfo = start
         while (true) { root = root.parent ?: break }
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var seen = 0
-        while (stack.isNotEmpty() && seen < 600) {
+        val limit = if (byLabel) 2000 else 600
+        while (stack.isNotEmpty() && seen < limit) {
             val n = stack.removeLast()
             seen++
-            n.viewIdResourceName?.let { yield(it) }
+            yieldAll(names(n, byLabel))
             for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
         }
     }

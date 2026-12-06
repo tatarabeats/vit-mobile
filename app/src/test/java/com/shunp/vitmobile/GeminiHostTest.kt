@@ -37,4 +37,22 @@ class GeminiHostTest {
     @Test fun otherAppsUnchanged() {
         assertEquals("com.anthropic.claude", GeminiHost.mapPackage("com.anthropic.claude", sequenceOf("assistant_robin")))
     }
+
+    private val brave = "com.brave.browser_shunpei"
+
+    @Test fun antigravityWebApkCountsAsAntigravity() {
+        assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave,
+            sequenceOf("Message input"), sequenceOf("Antigravity", "Send message")))
+    }
+
+    @Test fun antigravityPickedFromScreenOnly() {
+        // 入力欄を自分で選ぶ時は画面の一番上から見る
+        assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave,
+            emptySequence(), sequenceOf("Antigravity", "Message input")))
+    }
+
+    @Test fun otherSiteInBrowserStaysBrowser() {
+        assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("Message input"), sequenceOf("Chat")))
+        assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("検索"), sequenceOf("Antigravity")))
+    }
 }
