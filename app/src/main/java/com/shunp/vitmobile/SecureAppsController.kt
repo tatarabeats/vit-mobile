@@ -83,6 +83,26 @@ internal class SecureAppsController private constructor(context: Context) : Secu
     private var securePkg: String? = null
     private var secureSince = 0L
     private val relaunchedAt = HashMap<String, Long>()
+    /**
+     * カードアプリが「USB デバッグがオン」の警告を出した時。その時点で VIT はもう切っているので、
+     * 警告の画面を消してアプリを最初から開き直す（2026-12-06 16:32 最近のアプリなどアイコン以外から開くと
+     * 先に切れず、Vpass が警告を出した。駿平さん「普通に出てきちゃうよ」）。
+     */
+    fun debugWarning(pkg: String) {
+        val now = System.currentTimeMillis()
+        if (now - (warnRelaunchAt[pkg] ?: 0L) < 15_000) return // 開き直しても出る時に繰り返さない
+        warnRelaunchAt[pkg] = now
+        machine.foreground(true)
+        val intent = context.packageManager.getLaunchIntentForPackage(pkg) ?: return
+        main.postDelayed({
+            try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                log("relaunch $pkg after debug warning")
+            } catch (e: Exception) { log("warning relaunch failed ${e.javaClass.simpleName}") }
+        }, 300)
+    }
+    private val warnRelaunchAt = HashMap<String, Long>()
+
     /** ホーム画面のアイコンを押した印だけでオフにし、まだカードアプリの画面が来ていない間は true */
     private var preEntered = false
 

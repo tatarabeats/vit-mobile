@@ -324,6 +324,7 @@ class InputAccessibilityService : AccessibilityService() {
                     s.text?.toString()?.let(texts::add)
                     s.contentDescription?.toString()?.let(texts::add)
                 }
+                if (texts.any { it.isNotBlank() }) diag("launcher-click ${texts.joinToString("|").take(80)}")
                 secureApps.launcherTap(texts)
             } catch (_: Exception) {}
         }
@@ -332,7 +333,9 @@ class InputAccessibilityService : AccessibilityService() {
             updateSidebarForeground(sidebarWindowPackage())
             // カードアプリが起動直後に出す画面（「USB デバッグが…」など）の文字を記録する（何を見て閉じたか調べる用）
             if (ep != null && Prefs.isSecureApp(this, ep)) {
-                diag("secure-window $ep ${e.className} ${e.text?.joinToString("|")?.take(200)}")
+                val words = e.text?.joinToString("|") ?: ""
+                diag("secure-window $ep ${e.className} ${words.take(200)}")
+                if (words.contains("デバッグ") || words.contains("開発者向け")) secureApps.debugWarning(ep)
             }
             observeSecureForeground(e.packageName?.toString(), e.windowId)
             if (e.packageName == "moe.shizuku.privileged.api") learnShizukuAuth()
