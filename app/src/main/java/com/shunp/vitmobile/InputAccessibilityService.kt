@@ -308,6 +308,19 @@ class InputAccessibilityService : AccessibilityService() {
         if (AmazonPanel.ENABLED && (ep in AmazonPanel.BROWSERS || e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
             try { amazonPanel.onEvent(findAppRoot()) } catch (_: Exception) {}
         }
+        // ホーム画面でカード・銀行アプリのアイコンを押した瞬間に、開く前からデバッグを切る
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && ep in SecureLabels.LAUNCHERS) {
+            try {
+                val texts = ArrayList<String>()
+                e.text?.forEach { it?.toString()?.let(texts::add) }
+                e.contentDescription?.toString()?.let(texts::add)
+                e.source?.let { s ->
+                    s.text?.toString()?.let(texts::add)
+                    s.contentDescription?.toString()?.let(texts::add)
+                }
+                secureApps.launcherTap(texts)
+            } catch (_: Exception) {}
+        }
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
             || e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             updateSidebarForeground(sidebarWindowPackage())

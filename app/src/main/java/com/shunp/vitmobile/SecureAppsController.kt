@@ -56,6 +56,10 @@ internal class SecureAppsController private constructor(context: Context) : Secu
         val now = System.currentTimeMillis()
         if (secure) {
             if (pkg != securePkg) { securePkg = pkg; secureSince = now }
+            preEntered = false
+        } else if (preEntered) {
+            // アイコンを押した直後のホーム画面の書き換え。アプリの画面が来るまで待つ（5秒で取り消し）
+            return
         } else if (securePkg != null) {
             val p = securePkg!!
             securePkg = null
@@ -79,6 +83,33 @@ internal class SecureAppsController private constructor(context: Context) : Secu
     private var securePkg: String? = null
     private var secureSince = 0L
     private val relaunchedAt = HashMap<String, Long>()
+    /** ホーム画面のアイコンを押した印だけでオフにし、まだカードアプリの画面が来ていない間は true */
+    private var preEntered = false
+
+    /**
+     * ホーム画面でカードアプリのアイコンが押された瞬間にデバッグを切る。画面が開いてから切ると、
+     * Vpass が起動直後に調べる方が早く、「USB デバッグがオン」の画面が出る（2026-12-06 駿平さん
+     * 「そういうのが出ずに自動で処理されて、最初から指紋認証に進めればより最高」）。
+     * 押した文字（アプリ名）がカード・銀行アプリの名前と一致した時だけ。
+     */
+    fun launcherTap(texts: List<String>) {
+        val pkg = SecureLabels.match(context, texts) ?: return
+        if (pkg == securePkg) return
+        securePkg = pkg
+        secureSince = System.currentTimeMillis()
+        preEntered = true
+        log("pre-enter by home tap $pkg")
+        machine.foreground(true)
+        // 押し間違いでアプリが開かなかった時は、ホーム画面のままなので戻す
+        main.postDelayed({
+            if (preEntered && securePkg == pkg) {
+                preEntered = false
+                securePkg = null
+                log("pre-enter cancelled; $pkg did not open")
+                machine.foreground(false)
+            }
+        }, 5_000)
+    }
 
     fun permissionAvailable() = machine.permissionAvailable()
 
