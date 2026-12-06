@@ -45,6 +45,13 @@ class GeminiHostTest {
             sequenceOf("Message input"), sequenceOf("Antigravity", "Send message")))
     }
 
+    @Test fun antigravityConversationOnPhone() {
+        // 2026-12-06 実機の会話画面: 入力欄にラベルは無く、下のボタンだけが見える
+        assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave, sequenceOf(""),
+            sequenceOf("Ask anything, @ to mention, / for actions", "Add context",
+                "Select model, current: Orchestrator Gemini", "Record voice memo", "Send message")))
+    }
+
     @Test fun antigravityPickedFromScreenOnly() {
         // 入力欄を自分で選ぶ時は画面の一番上から見る
         assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave,
@@ -52,7 +59,7 @@ class GeminiHostTest {
     }
 
     @Test fun otherSiteInBrowserStaysBrowser() {
-        assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("Message input"), sequenceOf("Chat")))
+        assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("Message input"), sequenceOf("Chat", "Send message")))
         assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("検索"), sequenceOf("Antigravity")))
     }
 }

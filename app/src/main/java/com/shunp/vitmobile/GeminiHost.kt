@@ -13,7 +13,8 @@ import android.view.accessibility.AccessibilityNodeInfo
  *   （同日「Xアプリの中のグロックと喋ってるときも自動入力自動送信」）。
  * - 自作ブラウザー（Brave の作り直し）の中で動く Antigravity（antigravity.google.com の WebAPK）は
  *   com.google.antigravity として扱う。Web の部品には名前（viewId）が無いので、ラベル（文字・説明・ヒント）で見る。
- *   入力欄のラベルが "Message input" で、画面に "Antigravity" がある時だけ（2026-12-06 駿平さん
+ *   画面に送信ボタン（"Send message"）と、Antigravity だけにあるボタン（"Select model, current: …" など）の
+ *   両方がある時だけ（2026-12-06 に実機の画面で確かめた。2026-12-06 駿平さん
  *   「アンチグラビティのアプリも自動で文字が入って送信されるようにしてほしい」）。
  * 部品の名前は 2026-12-02 に実機（Google アプリ・X）の画面で確かめた。
  */
@@ -45,8 +46,8 @@ object GeminiHost {
             nodeMarks = listOf("GrokNativeChat"),
             screenMarks = listOf("GrokNativeChat")),
         Rule(BROWSERS, ANTIGRAVITY,
-            nodeMarks = listOf("Message input"),
-            screenMarks = listOf("Antigravity"),
+            nodeMarks = listOf("Message input", "Send message"),
+            screenMarks = listOf("Antigravity", "Select model, current", "Where the agent runs"),
             byLabel = true, needBoth = true),
     )
 
