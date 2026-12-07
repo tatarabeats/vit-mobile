@@ -58,6 +58,18 @@ class GeminiHostTest {
             emptySequence(), sequenceOf("Antigravity", "Message input")))
     }
 
+    @Test fun grokInOwnXWebApk() {
+        // 2026-12-07 実機: 入力欄にラベルなし、上に「新しいチャット」「履歴」、下にモード「ファスト」と「停止」
+        assertEquals(GeminiHost.GROK, GeminiHost.mapPackage(brave, sequenceOf("\n"),
+            sequenceOf("Grok", "通知", "履歴", "新しいチャット", "ファスト", "停止")))
+    }
+
+    @Test fun xTimelineInWebApkStaysBrowser() {
+        // X の下のタブの「Grok」だけでは Grok の会話ではない
+        assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("ポストする"),
+            sequenceOf("ホーム", "Grok", "通知", "ダイレクトメッセージ")))
+    }
+
     @Test fun otherSiteInBrowserStaysBrowser() {
         assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("Message input"), sequenceOf("Chat", "Send message")))
         assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("検索"), sequenceOf("Antigravity")))

@@ -51,6 +51,13 @@ object GeminiHost {
             nodeMarks = listOf("Message input", "Send message"),
             screenMarks = listOf("Antigravity", "Select model, current", "Where the agent runs"),
             byLabel = true, needBoth = true),
+        // 自作の X アプリ（x.com の WebAPK、Brave の中）の Grok。上に「新しいチャット」、入力欄の下にモード
+        // （「ファスト」「エキスパート」など）が並ぶ。2026-12-07 実機の画面で確かめた（駿平さん
+        // 「オリジナルXアプリのグロックと喋ってる時も自動送信をオンにして」）
+        Rule(BROWSERS, GROK,
+            nodeMarks = listOf("新しいチャット", "New chat"),
+            screenMarks = listOf("ファスト", "エキスパート", "シンキングした時間", "Fast", "Expert", "Thought for"),
+            byLabel = true, needBoth = true),
     )
 
     /** nodeIds = 入力欄とその親たちの部品名、screenIds = 画面全体の部品名 */
