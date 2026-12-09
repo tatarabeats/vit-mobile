@@ -36,29 +36,33 @@ object StreamChunker {
         curRms: List<Double>,
         frameSec: Double = 0.05
     ): Int? {
-        val lv = levels(historyRms, curRms) ?: return null
         val needFrames = ((MIN_CHUNK_SEC + PAUSE_SEC) / frameSec).toInt()
         if (curRms.size < needFrames) return null
 
         val minStart = (MIN_CHUNK_SEC / frameSec).toInt()
-        val pauseFrames = maxOf(1, (PAUSE_SEC / frameSec).toInt())
-        val quiet = BooleanArray(curRms.size) { curRms[it] < lv.thrLow }
-
+        val lv = levels(historyRms, curRms)
         var cut: Int? = null
-        var run = 0
-        for (k in curRms.lastIndex downTo minStart) {
-            if (quiet[k]) {
-                run++
-            } else {
-                if (run >= pauseFrames) {
-                    cut = k + 1 + run / 2
-                    break
+        var quiet: BooleanArray? = null
+
+        if (lv != null) {
+            val pauseFrames = maxOf(1, (PAUSE_SEC / frameSec).toInt())
+            val q = BooleanArray(curRms.size) { curRms[it] < lv.thrLow }
+            quiet = q
+            var run = 0
+            for (k in curRms.lastIndex downTo minStart) {
+                if (q[k]) {
+                    run++
+                } else {
+                    if (run >= pauseFrames) {
+                        cut = k + 1 + run / 2
+                        break
+                    }
+                    run = 0
                 }
-                run = 0
             }
-        }
-        if (cut == null && run >= pauseFrames) {
-            cut = minStart + run / 2
+            if (cut == null && run >= pauseFrames) {
+                cut = minStart + run / 2
+            }
         }
         if (cut == null && curRms.size * frameSec >= MAX_CHUNK_SEC) {
             var bestIdx = minStart
@@ -72,11 +76,13 @@ object StreamChunker {
             cut = bestIdx
         }
         if (cut == null || cut < minStart) return null
-        var voiced = 0
-        for (i in 0 until cut) {
-            if (!quiet[i]) voiced++
+        if (quiet != null) {
+            var voiced = 0
+            for (i in 0 until cut) {
+                if (!quiet[i]) voiced++
+            }
+            if (voiced * frameSec < MIN_VOICED_SEC) return null
         }
-        if (voiced * frameSec < MIN_VOICED_SEC) return null
         return cut
     }
 
@@ -120,7 +126,7 @@ object StreamChunker {
         if (!hasPunct) return false
         if (text.length < 40) return true
         val punctCount = text.count { it in "。、．，" }
-        return punctCount >= text.length / 35
+        return punctCount * 35 >= text.length
     }
 
     fun joinPunctChunks(rawList: List<String>, fixedList: List<String>): String {

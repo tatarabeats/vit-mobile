@@ -278,7 +278,7 @@ class VoiceRecorder(private val ctx: Context) {
                         if (accLen == FRAME_BYTES_50MS) {
                             accLen = 0
                             frameCount++
-                            val (rms, peak) = WavUtil.frameStats(acc, 0, FRAME_BYTES_50MS)
+                            val (_, peak) = WavUtil.frameStats(acc, 0, FRAME_BYTES_50MS)
                             lastAmp = peak
                             if (halfPeak < 0) {
                                 halfPeak = peak
@@ -811,11 +811,11 @@ class VoiceRecorder(private val ctx: Context) {
         val voiced = VoiceGate.voicedMs(samples)
 
         if (wavActive && st != null) {
-            var tailPcm = ByteArray(0)
-            var parts = emptyList<StreamPart>()
-            var prov: ProvisionalState? = null
-            var cutFrames = 0
-            var thrLow: Double? = null
+            var tailPcm: ByteArray
+            var parts: List<StreamPart>
+            var prov: ProvisionalState?
+            var cutFrames: Int
+            var thrLow: Double?
             synchronized(st.lock) {
                 tailPcm = st.curPcm.toByteArray()
                 parts = st.parts.toList()
