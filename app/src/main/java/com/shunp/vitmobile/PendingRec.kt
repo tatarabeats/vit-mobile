@@ -29,9 +29,14 @@ object PendingRec {
 
     fun audioName(ts: Long): String = "${AUDIO_PREFIX}${ts}.m4a"
 
+    fun wavAudioName(ts: Long): String = "${AUDIO_PREFIX}${ts}.wav"
+
     /** 再起動後も残る録音ファイル。cacheDir は使わない */
     fun newAudioFile(ctx: Context, ts: Long = System.currentTimeMillis()): File =
         File(ctx.filesDir, audioName(ts))
+
+    fun newWavAudioFile(ctx: Context, ts: Long = System.currentTimeMillis()): File =
+        File(ctx.filesDir, wavAudioName(ts))
 
     fun markerFile(ctx: Context): File = File(ctx.filesDir, MARKER_NAME)
 
