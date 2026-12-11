@@ -406,7 +406,8 @@ class VoiceRecorder(private val ctx: Context) {
         pcm: ByteArray,
         contextHint: String?,
         dictLines: List<String>,
-        voicedMsHint: Long
+        voicedMsHint: Long,
+        verifyNumbers: Boolean = true
     ): String? {
         val prepared = WavUtil.trimAndNormalizePcm(pcm) ?: return ""
         val tmp = File(ctx.cacheDir, "chunk-${System.nanoTime()}.wav")
@@ -416,7 +417,12 @@ class VoiceRecorder(private val ctx: Context) {
             val prompt = WhisperPrompt.build(contextHint, dictLines)
             val json = groqVerbose(tmp, key, prompt) ?: return null
             val raw = textFromVerbose(json, dictLines, prompt)
-            if (raw.isBlank()) "" else Hallucination.filter(raw, voicedMsHint, clearMs = 500)
+            if (raw.isBlank()) {
+                ""
+            } else {
+                val repaired = if (verifyNumbers) maybeRepairZeroDropped(raw, tmp, key) else raw
+                Hallucination.filter(repaired, voicedMsHint, clearMs = 500)
+            }
         } catch (e: Exception) {
             android.util.Log.d("VIT", "chunk transcribe err: ${e.message}")
             null
@@ -490,7 +496,7 @@ class VoiceRecorder(private val ctx: Context) {
     private suspend fun runProvisional(prov: ProvisionalState, pcm: ByteArray) {
         try {
             val (prevHistory, dictLines, _) = readPromptMeta()
-            val res = transcribePcmChunk(pcm, prevHistory, dictLines, estimateVoicedMs(pcm))
+            val res = transcribePcmChunk(pcm, prevHistory, dictLines, estimateVoicedMs(pcm), verifyNumbers = false)
             if (res != null) {
                 prov.rawText = res
                 prov.ok = true
@@ -1190,11 +1196,11 @@ class VoiceRecorder(private val ctx: Context) {
         val prompt = WhisperPrompt.build(prev, dictLines)
         val json = groqVerbose(file, key, prompt) ?: return@withContext null
         if (amps.isEmpty() || json.optJSONArray("segments") == null) {
-            return@withContext textFromVerbose(json, dictLines, prompt)
+            return@withContext maybeRepairZeroDropped(textFromVerbose(json, dictLines, prompt), file, key)
         }
         val isWav = file.name.endsWith(".wav", ignoreCase = true)
         val durSec = (if (isWav) WavUtil.durationSec(file) else Mp4Cut.durationSec(file))
-            ?: return@withContext textFromVerbose(json, dictLines, prompt)
+            ?: return@withContext maybeRepairZeroDropped(textFromVerbose(json, dictLines, prompt), file, key)
         var spans = segmentSpans(json)
         val pieces = keptSegments(json, dictLines, prompt).toMutableList()
         if (dropForTestSec != null) {
@@ -1242,7 +1248,48 @@ class VoiceRecorder(private val ctx: Context) {
             }
             for (gList in refilled) pieces.addAll(gList)
         }
-        finishText(GapFill.merge(pieces), dictLines)
+        maybeRepairZeroDropped(finishText(GapFill.merge(pieces), dictLines), file, key)
+    }
+
+    private fun maybeRepairZeroDropped(text: String, file: File, key: String): String {
+        if (!NumberZeroFix.hasZeroDropCandidate(text)) return text
+        val vtext = groqVerifyNumbersTurbo(file, key) ?: return text
+        val fixed = NumberZeroFix.repair(text, vtext)
+        if (fixed != text) {
+            android.util.Log.d("VIT", "num-fix: $text -> $fixed")
+        }
+        return fixed
+    }
+
+    private fun groqVerifyNumbersTurbo(file: File, key: String): String? {
+        val mediaType = (if (file.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/m4a").toMediaType()
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", file.name, file.asRequestBody(mediaType))
+            .addFormDataPart("model", "whisper-large-v3-turbo")
+            .addFormDataPart("language", "ja")
+            .addFormDataPart("response_format", "json")
+            .addFormDataPart("prompt", NumberZeroFix.NUM_VERIFY_PROMPT)
+            .build()
+        val req = Request.Builder()
+            .url("https://api.groq.com/openai/v1/audio/transcriptions")
+            .header("Authorization", "Bearer $key")
+            .header("User-Agent", "VitMobile/0.1")
+            .post(body)
+            .build()
+        return try {
+            llmClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    android.util.Log.d("VIT", "num-fix turbo HTTP ${resp.code}")
+                    null
+                } else {
+                    JSONObject(resp.body?.string() ?: "{}").optString("text").trim().ifBlank { null }
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.d("VIT", "num-fix turbo failed: ${e.message}")
+            null
+        }
     }
 
     /** Groq の Whisper に送る。large-v3 → 失敗時だけ turbo */
