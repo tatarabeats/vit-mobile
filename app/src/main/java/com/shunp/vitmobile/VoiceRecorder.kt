@@ -496,7 +496,7 @@ class VoiceRecorder(private val ctx: Context) {
     private suspend fun runProvisional(prov: ProvisionalState, pcm: ByteArray) {
         try {
             val (prevHistory, dictLines, _) = readPromptMeta()
-            val res = transcribePcmChunk(pcm, prevHistory, dictLines, estimateVoicedMs(pcm), verifyNumbers = false)
+            val res = transcribePcmChunk(pcm, prevHistory, dictLines, estimateVoicedMs(pcm))
             if (res != null) {
                 prov.rawText = res
                 prov.ok = true
