@@ -219,6 +219,15 @@ object Prefs {
             if (list.lineSequence().none { it.trim().equals(GeminiHost.ANTIGRAVITY, true) }) list = list.trimEnd() + "\n" + GeminiHost.ANTIGRAVITY
             sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_added_antigravity_20261206", true).apply()
         }
+        // 2026-12-12 ブラウザー内の通常検索等で暴発しないよう、手動追加された自作ブラウザー本体を1回だけ外す
+        // （AI モード／Antigravity／X の Grok は GeminiHost 経由で自動送信される）
+        if (!sp.getBoolean("auto_enter_removed_browser_20261212", false)) {
+            list = list.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() && !it.equals("com.brave.browser_shunpei", true) }
+                .joinToString("\n")
+            sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_removed_browser_20261212", true).apply()
+        }
         return list
     }
 

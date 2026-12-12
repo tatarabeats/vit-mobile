@@ -58,7 +58,32 @@ object GeminiHost {
             nodeMarks = listOf("新しいチャット", "New chat"),
             screenMarks = listOf("ファスト", "エキスパート", "シンキングした時間", "Fast", "Expert", "Thought for"),
             byLabel = true, needBoth = true),
+        // ブラウザー内の Google 検索 AI モード（Web 版）を Gemini として扱う。
+        // 通常検索で誤爆しないよう AI モード固有の会話・履歴ラベルと Google 画面印の両方を必須にする（2026-12-12 実機確認）
+        Rule(BROWSERS, GEMINI,
+            nodeMarks = listOf(
+                "AI モードの検索履歴", "AI モードの会話", "AI モードの回答",
+                "AI Mode history", "AI Mode conversation", "AI Mode response"
+            ),
+            screenMarks = listOf("Google ホームへ", "google.com/search", "Google Home", "画像をアップロード"),
+            byLabel = true, needBoth = true),
     )
+
+    fun isBrowserAddressBar(viewId: String?, hint: String?): Boolean {
+        val id = viewId?.substringAfterLast('/')?.lowercase().orEmpty()
+        if (id == "url_bar" || id == "location_bar" || id == "omnibox" || id == "search_box_text" ||
+            id.contains("url_bar") || id.contains("omnibox")) return true
+        val h = hint?.lowercase().orEmpty()
+        return h.contains("url を入力") || h.contains("urlを入力") || h.contains("search or type")
+    }
+
+    fun isBrowserAddressBar(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        val hint = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            node.hintText?.toString()
+        } else null
+        return isBrowserAddressBar(node.viewIdResourceName, hint)
+    }
 
     /** nodeIds = 入力欄とその親たちの部品名、screenIds = 画面全体の部品名 */
     fun mapPackage(pkg: String?, nodeIds: Sequence<String>, screenIds: Sequence<String> = emptySequence()): String? {

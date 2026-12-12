@@ -74,4 +74,22 @@ class GeminiHostTest {
         assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("Message input"), sequenceOf("Chat", "Send message")))
         assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("検索"), sequenceOf("Antigravity")))
     }
+
+    @Test fun googleAiModeInBrowserCountsAsGemini() {
+        assertEquals(GeminiHost.GEMINI, GeminiHost.mapPackage(brave, sequenceOf(""),
+            sequenceOf("AI モードの検索履歴", "Google ホームへ", "AI モードの会話", "sofi に対する AI モードの回答", "画像をアップロード")))
+    }
+
+    @Test fun normalGoogleSearchInBrowserStaysBrowser() {
+        assertEquals(brave, GeminiHost.mapPackage(brave, sequenceOf("検索"),
+            sequenceOf("google.com/search", "AI モード", "すべて", "画像", "動画")))
+    }
+
+    @Test fun browserAddressBarDetection() {
+        assertEquals(true, GeminiHost.isBrowserAddressBar("com.brave.browser_shunpei:id/url_bar", "Google で検索または URL を入力"))
+        assertEquals(true, GeminiHost.isBrowserAddressBar("com.android.chrome:id/url_bar", null))
+        assertEquals(true, GeminiHost.isBrowserAddressBar(null, "Search or type URL"))
+        assertEquals(false, GeminiHost.isBrowserAddressBar(null, null))
+        assertEquals(false, GeminiHost.isBrowserAddressBar("", "AI モードで質問する"))
+    }
 }

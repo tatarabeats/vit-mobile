@@ -352,7 +352,7 @@ class InputAccessibilityService : AccessibilityService() {
         // それを覚えると、触っていない欄（ブラウザの検索欄等）へ入れてしまうので除く
         if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && !src.isFocused) return
         if (src.packageName?.toString() == packageName) return
-        if (looksLikeInput(src)) {
+        if (looksLikeInput(src) && !GeminiHost.isBrowserAddressBar(src)) {
             val r = Rect()
             src.getBoundsInScreen(r)
             lastFocusedBounds = r
@@ -1259,7 +1259,7 @@ class InputAccessibilityService : AccessibilityService() {
         var bestBottom = -1
         fun walk(n: AccessibilityNodeInfo?) {
             if (n == null) return
-            if (n.isVisibleToUser && n.isEditable) {
+            if (n.isVisibleToUser && n.isEditable && !GeminiHost.isBrowserAddressBar(n)) {
                 val r = Rect()
                 n.getBoundsInScreen(r)
                 if (r.width() > 0 && r.height() > 0 && r.bottom > bestBottom) {
@@ -1438,6 +1438,10 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private fun maybeSendEnter(node: AccessibilityNodeInfo, inserted: String, before: List<Spot>) {
         val pkg = node.packageName?.toString() ?: currentPackage()
+        if (GeminiHost.isBrowserAddressBar(node)) {
+            diag("auto enter: skip (address bar) pkg=$pkg")
+            return
+        }
         val asApp = GeminiHost.appPackage(pkg, node)
         if (debugDryRun) {
             // 試験用（debug ビルドだけ）: 送らずに、送る対象と判定したかだけ残して入力欄を空に戻す
@@ -1636,7 +1640,12 @@ class InputAccessibilityService : AccessibilityService() {
 
     private val sendWords = listOf("送信", "送る", "send", "submit", "post", "reply")
     /** 送信ボタンの隣にいる、押すと困るもの（音声モード・停止・添付など） */
-    private val notSendWords = listOf("voice", "mic", "音声", "マイク", "dictat", "stop", "停止", "attach", "添付", "feedback")
+    private val notSendWords = listOf(
+        "voice", "mic", "音声", "マイク", "dictat", "stop", "停止", "attach", "添付", "feedback",
+        "消去", "クリア", "clear", "url", "編集", "edit", "コピー", "copy",
+        "アップロード", "upload", "画像", "image", "カメラ", "camera", "ファイル", "file",
+        "メニュー", "menu", "新しいタブ", "new tab", "閉じる", "close", "履歴", "history"
+    )
 
     /**
      * 送信ボタンを探す。3通りで当たりに行く:
@@ -1742,6 +1751,7 @@ class InputAccessibilityService : AccessibilityService() {
         // 座標が完全一致しなければ、同じ種類で近くにある入力欄だけ拾う（キーボードの出入りで少しずれる分）。
         // 画面のどこかの入力欄に入れると、触っていない検索欄に入る事故になる
         val n = searchByBounds(root, bounds) ?: searchNear(root, bounds) ?: return null
+        if (GeminiHost.isBrowserAddressBar(n)) return null
         n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         Log.d(TAG, "recovered last input in $pkg")
         return n
