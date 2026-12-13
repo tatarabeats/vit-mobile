@@ -1312,8 +1312,9 @@ class InputAccessibilityService : AccessibilityService() {
         val before = snapshotClickables(findAppRoot())
         val existing = currentText(node)
 
-        // まず SET_TEXT。クリップボードを汚さずに書き込める
-        if (direct && setTextOnNode(node, existing, text)) {
+        // まず SET_TEXT。クリップボードを汚さずに書き込める（ブラウザーの Web 入力欄は失敗するため即貼り付け）
+        val preferClipboard = pkg in GeminiHost.BROWSERS && !GeminiHost.isBrowserAddressBar(node)
+        if (direct && !preferClipboard && setTextOnNode(node, existing, text)) {
             // SET_TEXT が true を返しても反映しないアプリがあるので、入ったか確かめてから次へ
             handler.postDelayed({
                 if (textLanded(node, existing, text)) {
@@ -1460,8 +1461,8 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val probe = inserted.trim().take(12)
         val session = ++autoEnterSession
-        // 1回目を早める（押せなければ 450ms 以降で押し直す。2026-11-03 送信までを短く）
-        val delays = listOf(80L, 450L, 850L, 1400L, 2100L, 3000L, 3800L)
+        // 1回目を早める（押せなければ 260ms 以降で押し直す）
+        val delays = listOf(80L, 260L, 600L, 1100L, 1800L, 2700L, 3500L)
         var acted = false
         var pressedKey: String? = null
         for ((i, d) in delays.withIndex()) {
@@ -1578,6 +1579,15 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val r = Rect()
         btn.getBoundsInScreen(r)
+        val isBrowser = focus.packageName?.toString() in GeminiHost.BROWSERS ||
+            root?.packageName?.toString() in GeminiHost.BROWSERS
+        if (isBrowser) {
+            // ブラウザー内 Web ボタンは ACTION_CLICK を無視することが多いため、先に実タップを試す
+            if (tapAt(r.exactCenterX(), r.exactCenterY())) {
+                diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
+                return spotKey(btn)
+            }
+        }
 
         // 2) ノードのクリック
         if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {

@@ -192,7 +192,7 @@ class OverlayService : Service() {
     private fun buildNotification(recording: Boolean): Notification {
         val b = NotificationCompat.Builder(this, "vit_overlay_min")
             .setContentTitle(if (recording) "録音中" else "VIT")
-            .setContentText(if (recording) "取り消し: このボタン / 音量ダウン2回押し" else null)
+            .setContentText(if (recording) "取り消し: このボタン / 音量ダウン1回押し" else null)
             .setSmallIcon(R.drawable.ic_mic)
             .setOngoing(true)
             .setSilent(true)
