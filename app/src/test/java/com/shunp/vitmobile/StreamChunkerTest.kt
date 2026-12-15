@@ -16,8 +16,8 @@ class StreamChunkerTest {
 
     @Test
     fun cutsAtMidpointOfPauseAfter24Seconds() {
-        // 3s silence + 21.5s voiced + 0.5s (10 frames) pause + 1.0s voiced -> 520 frames total
-        val rms = List(60) { 80.0 } + List(430) { 2500.0 } + List(10) { 80.0 } + List(20) { 2500.0 }
+        // 5.5s silence (p20 floor) + 19.0s voiced + 0.5s (10 frames) pause + 1.0s voiced -> 520 frames total
+        val rms = List(110) { 80.0 } + List(380) { 2500.0 } + List(10) { 80.0 } + List(20) { 2500.0 }
         val cut = StreamChunker.findCutFrame(emptyList(), rms)
         assertNotNull(cut)
         // Pause spans frames 490..499 -> midpoint is 495
