@@ -77,16 +77,25 @@ class StreamChunkerTest {
                 lastProvMs = 0L
             )
         )
-        val sttCd = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 1_800_000L)
-        sttCd.markRateLimited("whisper-large-v3", retryAfterHeader = "600", nowMs = 1_000L)
-        assertFalse(sttCd.isAvailable("whisper-large-v3", nowMs = 500_000L))
-        assertTrue(sttCd.isAvailable("whisper-large-v3", nowMs = 601_000L))
+        val sttCd = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 60_000L)
+        sttCd.markRateLimited("whisper-large-v3", retryAfterHeader = "864", nowMs = 1_000L)
+        assertFalse(sttCd.isAvailable("whisper-large-v3", nowMs = 30_000L))
+        assertTrue(sttCd.isAvailable("whisper-large-v3", nowMs = 61_000L))
         val savedUntil = sttCd.untilTimestamp("whisper-large-v3")
-        assertEquals(601_000L, savedUntil)
-        val restoredCd = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 1_800_000L)
+        assertEquals(61_000L, savedUntil)
+        val restoredCd = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 60_000L)
         restoredCd.restoreUntil("whisper-large-v3", savedUntil)
-        assertFalse(restoredCd.isAvailable("whisper-large-v3", nowMs = 500_000L))
-        assertTrue(restoredCd.isAvailable("whisper-large-v3", nowMs = 601_000L))
+        assertFalse(restoredCd.isAvailable("whisper-large-v3", nowMs = 30_000L))
+        assertTrue(restoredCd.isAvailable("whisper-large-v3", nowMs = 61_000L))
+    }
+
+    @Test
+    fun pcSttTokenMatchesSha256Derivation() {
+        assertEquals(
+            "ce1925784ee5c7f6f6279939e194885f27a12f1d69ff09fc3393e3e94916a3f9",
+            VoiceRecorder.pcSttToken("test-key")
+        )
+        assertEquals("", VoiceRecorder.pcSttToken("  "))
     }
 
     @Test

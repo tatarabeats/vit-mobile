@@ -65,16 +65,42 @@ class VoiceRecorder(private val ctx: Context) {
             "openai/gpt-oss-20b" to "low"
         )
         private val GROQ_MODEL_NAMES = GROQ_MODELS.map { it.first }
+        private const val PC_STT_URL = "https://node.tail4ef692.ts.net/vit-stt"
+        private val pcSttClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .build()
+        }
+        @Volatile
+        private var pcSttDownUntilMs = 0L
+
+        internal fun pcSttToken(groqKey: String): String {
+            if (groqKey.isBlank()) return ""
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("vit-pc-stt:$groqKey".toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
         private val modelCooldown = StreamChunker.ModelCooldown()
-        private val sttCooldown = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 1_800_000L)
+        private const val STT_MAX_COOLDOWN_MS = 60_000L
+        private val sttCooldown = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = STT_MAX_COOLDOWN_MS)
         @Volatile
         private var sttCooldownLoaded = false
 
         private fun ensureSttCooldownLoaded(ctx: Context) {
             if (sttCooldownLoaded) return
             sttCooldownLoaded = true
+            val now = System.currentTimeMillis()
             for (m in listOf("whisper-large-v3", "whisper-large-v3-turbo")) {
-                sttCooldown.restoreUntil(m, Prefs.getSttCooldownUntil(ctx, m))
+                val saved = Prefs.getSttCooldownUntil(ctx, m)
+                // 旧ビルドが保存した長期クールダウン（60秒超）は引き継がず解除する
+                if (saved in (now + 1L)..(now + STT_MAX_COOLDOWN_MS)) {
+                    sttCooldown.restoreUntil(m, saved)
+                } else if (saved != 0L) {
+                    Prefs.setSttCooldownUntil(ctx, m, 0L)
+                }
             }
         }
 
@@ -701,6 +727,16 @@ class VoiceRecorder(private val ctx: Context) {
         Reading.warm()
         val key = Prefs.getGroqKey(ctx) ?: return
         scope.launch {
+            if (System.currentTimeMillis() >= pcSttDownUntilMs) {
+                try {
+                    val pcReq = Request.Builder()
+                        .url(PC_STT_URL)
+                        .header("Authorization", "Bearer ${pcSttToken(key)}")
+                        .header("User-Agent", "VitMobile/0.1")
+                        .build()
+                    pcSttClient.newCall(pcReq).execute().use { it.body?.close() }
+                } catch (_: Exception) {}
+            }
             try {
                 val req = Request.Builder()
                     .url("https://api.groq.com/openai/v1/models")
@@ -1351,18 +1387,59 @@ class VoiceRecorder(private val ctx: Context) {
         }
     }
 
-    /** Groq の Whisper に送る。large-v3 → 失敗時だけ turbo（429 等はモデル単位でクールダウン） */
+    /** PC の常駐 GPU Whisper ブリッジへ送る（無料・無制限）。未接続・障害時は 15 秒スキップして null */
+    private fun pcSttTranscribe(file: File, key: String, prompt: String): JSONObject? {
+        val now = System.currentTimeMillis()
+        if (now < pcSttDownUntilMs) return null
+        val tok = pcSttToken(key)
+        if (tok.isBlank()) return null
+        val mediaType = (if (file.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/mp4").toMediaType()
+        val promptB64 = if (prompt.isBlank()) "" else
+            android.util.Base64.encodeToString(prompt.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val reqBuilder = Request.Builder()
+            .url(PC_STT_URL)
+            .header("Authorization", "Bearer $tok")
+            .header("User-Agent", "VitMobile/0.1")
+        if (promptB64.isNotEmpty()) {
+            reqBuilder.header("X-Vit-Prompt-B64", promptB64)
+        }
+        val req = reqBuilder.post(file.asRequestBody(mediaType)).build()
+        return try {
+            pcSttClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    android.util.Log.d("VIT", "pc-stt HTTP ${resp.code}")
+                    if (resp.code == 502 || resp.code == 503 || resp.code == 504) {
+                        pcSttDownUntilMs = System.currentTimeMillis() + 15_000L
+                    }
+                    null
+                } else {
+                    val bodyStr = resp.body?.string() ?: "{}"
+                    val json = JSONObject(bodyStr)
+                    if (json.has("text")) json else null
+                }
+            }
+        } catch (e: Exception) {
+            android.util.Log.d("VIT", "pc-stt failed: ${e.message}")
+            pcSttDownUntilMs = System.currentTimeMillis() + 15_000L
+            null
+        }
+    }
+
+    /** PC GPU（優先）→ ダメな時は Groq の Whisper（large-v3 → turbo。全滅でも必ず試行する） */
     private fun groqVerbose(file: File, key: String, prompt: String): JSONObject? {
+        pcSttTranscribe(file, key, prompt)?.let { return it }
         val mediaType = (if (file.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/m4a").toMediaType()
         // 2026-11-15 駿平さん「俺が喋った内容が全く違うように捉えられてることが多い」: PC の録音 90 本で比べると、
         // 意味が変わる食い違い 14 件のうち large-v3 が合っていたのが 10 件、turbo が 3 件（速さは同じ）。
         // large-v3 を先に使い、失敗（回数制限 429 はモデルごと・廃止・通信の失敗）の時だけ今までの turbo で送り直す。
         ensureSttCooldownLoaded(ctx)
         val sttModels = listOf("whisper-large-v3", "whisper-large-v3-turbo")
-        val candidates = sttCooldown.orderedAvailable(sttModels[0], sttModels)
-        if (candidates.isEmpty()) {
-            android.util.Log.d("VIT", "groq stt all models in cooldown; skip")
-            return null
+        val avail = sttCooldown.orderedAvailable(sttModels[0], sttModels)
+        val candidates = if (avail.isNotEmpty()) {
+            avail
+        } else {
+            // 全モデルがクールダウン中でも絶対にスキップせず、期限切れが最も近いモデルを必ず1つ試す
+            listOf(sttModels.minBy { sttCooldown.untilTimestamp(it) })
         }
         for (model in candidates) {
             val body = MultipartBody.Builder()
