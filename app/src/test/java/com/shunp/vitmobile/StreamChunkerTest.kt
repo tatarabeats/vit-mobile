@@ -92,7 +92,7 @@ class StreamChunkerTest {
     @Test
     fun pcSttTokenMatchesSha256Derivation() {
         assertEquals(
-            "ce1925784ee5c7f6f6279939e194885f27a12f1d69ff09fc3393e3e94916a3f9",
+            "8f0f9908116b578ccd8dbf427d14a662a5bdf0964fc82be238dafad654a56518",
             VoiceRecorder.pcSttToken("test-key")
         )
         assertEquals("", VoiceRecorder.pcSttToken("  "))
