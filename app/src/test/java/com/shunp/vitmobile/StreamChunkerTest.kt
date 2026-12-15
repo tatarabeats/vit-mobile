@@ -9,30 +9,30 @@ import org.junit.Test
 
 class StreamChunkerTest {
     @Test
-    fun noCutBefore12Seconds() {
-        val rms = List(200) { 2500.0 } + List(15) { 80.0 } // 10s speech + 0.75s pause = 10.75s
+    fun noCutBefore24Seconds() {
+        val rms = List(400) { 2500.0 } + List(15) { 80.0 } // 20s speech + 0.75s pause = 20.75s
         assertNull(StreamChunker.findCutFrame(emptyList(), rms))
     }
 
     @Test
-    fun cutsAtMidpointOfPauseAfter12Seconds() {
-        // 3s silence + 9.5s voiced + 0.5s (10 frames) pause + 1.0s voiced -> 280 frames total
-        val rms = List(60) { 80.0 } + List(190) { 2500.0 } + List(10) { 80.0 } + List(20) { 2500.0 }
+    fun cutsAtMidpointOfPauseAfter24Seconds() {
+        // 3s silence + 21.5s voiced + 0.5s (10 frames) pause + 1.0s voiced -> 520 frames total
+        val rms = List(60) { 80.0 } + List(430) { 2500.0 } + List(10) { 80.0 } + List(20) { 2500.0 }
         val cut = StreamChunker.findCutFrame(emptyList(), rms)
         assertNotNull(cut)
-        // Pause spans frames 250..259 -> midpoint is 255
-        assertEquals(255, cut)
+        // Pause spans frames 490..499 -> midpoint is 495
+        assertEquals(495, cut)
     }
 
     @Test
-    fun forcesCutAt28SecondsWhenNoPauseOccurs() {
-        // 28.5s (570 frames) continuous speech with a quiet dip at frame 320
-        val rms = MutableList(570) { 2500.0 }
-        rms[320] = 1900.0
+    fun forcesCutAt40SecondsWhenNoPauseOccurs() {
+        // 40.5s (810 frames) continuous speech with a quiet dip at frame 520
+        val rms = MutableList(810) { 2500.0 }
+        rms[520] = 1900.0
         // Add tiny floor frames in history so p90 > p20 * 1.5
         val history = List(40) { 80.0 }
         val cut = StreamChunker.findCutFrame(history, rms)
-        assertEquals(320, cut)
+        assertEquals(520, cut)
     }
 
     @Test
@@ -61,5 +61,31 @@ class StreamChunkerTest {
         assertEquals(listOf("m2", "m3"), cd.orderedAvailable("m1", models, nowMs = 10_000L))
         assertTrue(cd.isAvailable("m1", nowMs = 31_000L))
         assertEquals(listOf("m1", "m2", "m3"), cd.orderedAvailable("m1", models, nowMs = 31_000L))
+    }
+
+    @Test
+    fun provisionalDisabledByDefaultAndLongSttCooldownSupported() {
+        assertFalse(StreamChunker.ENABLE_PROVISIONAL)
+        val rms = List(100) { 2500.0 } + List(10) { 80.0 }
+        assertNull(
+            StreamChunker.shouldTriggerProvisional(
+                curRms = rms,
+                thrLow = 200.0,
+                cutBaseFrame = 0,
+                lastVoiceSentFrame = 0,
+                nowMs = 10_000L,
+                lastProvMs = 0L
+            )
+        )
+        val sttCd = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 1_800_000L)
+        sttCd.markRateLimited("whisper-large-v3", retryAfterHeader = "600", nowMs = 1_000L)
+        assertFalse(sttCd.isAvailable("whisper-large-v3", nowMs = 500_000L))
+        assertTrue(sttCd.isAvailable("whisper-large-v3", nowMs = 601_000L))
+    }
+
+    @Test
+    fun orphanTimestampParsesPendingRecFilename() {
+        val f = java.io.File("pending_rec_1765781234567.wav")
+        assertEquals(1765781234567L, PendingRec.timestampFromAudioName(f))
     }
 }

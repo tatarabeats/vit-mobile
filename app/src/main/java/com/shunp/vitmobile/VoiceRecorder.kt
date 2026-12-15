@@ -66,6 +66,7 @@ class VoiceRecorder(private val ctx: Context) {
         )
         private val GROQ_MODEL_NAMES = GROQ_MODELS.map { it.first }
         private val modelCooldown = StreamChunker.ModelCooldown()
+        private val sttCooldown = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 1_800_000L)
 
         @Volatile
         private var groqModel = GROQ_MODELS[0].first
@@ -953,7 +954,13 @@ class VoiceRecorder(private val ctx: Context) {
 
         if (!tailOk || !parts.all { it.sttOk }) {
             android.util.Log.d("VIT", "stream fallback to whole file (parts=${parts.size}, tailOk=$tailOk)")
-            finishTranscript(file, recStart, voicedMs, insertReady = true, onResult = onResult, amps = samples)
+            val partialParts = parts.filter { it.sttOk && it.rawText.isNotBlank() }.map { it.rawText.trim() }.toMutableList()
+            if (tailOk && tailText.isNotBlank()) partialParts.add(tailText.trim())
+            val partialText = partialParts.joinToString("").trim()
+            finishTranscript(
+                file, recStart, voicedMs, insertReady = true, onResult = onResult,
+                amps = samples, partialFallback = partialText.ifBlank { null }
+            )
             return
         }
 
@@ -1042,7 +1049,8 @@ class VoiceRecorder(private val ctx: Context) {
         voicedMs: Long,
         insertReady: Boolean,
         onResult: (String?) -> Unit,
-        amps: List<Int> = emptyList()
+        amps: List<Int> = emptyList(),
+        partialFallback: String? = null
     ) {
         val t0 = System.currentTimeMillis()
         var apiFailed = false
@@ -1085,9 +1093,15 @@ class VoiceRecorder(private val ctx: Context) {
                 delay(2000)
                 val st = PendingRec.load(ctx)
                 if (st != null && st.path == file.absolutePath && file.exists()) {
-                    finishTranscript(file, recStart, voicedMs, insertReady = false, onResult = onResult, amps = amps)
+                    finishTranscript(
+                        file, recStart, voicedMs, insertReady = false, onResult = onResult,
+                        amps = amps, partialFallback = partialFallback
+                    )
                     return
                 }
+            }
+            if (!partialFallback.isNullOrBlank()) {
+                Prefs.addHistory(ctx, "[一部復元] $partialFallback", ts)
             }
         } else {
             PendingRec.clearIfPath(ctx, file.absolutePath)
@@ -1137,35 +1151,70 @@ class VoiceRecorder(private val ctx: Context) {
      */
     fun recoverPending() {
         recoverPendingText()
-        val st = PendingRec.load(ctx) ?: return
         if (Prefs.getGroqKey(ctx).isNullOrBlank()) return
-        val file = File(st.path)
+        val st = PendingRec.load(ctx)
+        val orphans = PendingRec.listOrphanAudioFiles(ctx, busyPaths, st?.path)
+        var validState: PendingRec.State? = null
+        var validFile: File? = null
+        if (st != null) {
+            val file = File(st.path)
+            if (!file.exists() || file.length() < 64) {
+                PendingRec.clearIfPath(ctx, st.path)
+            } else {
+                if (file.name.endsWith(".wav", ignoreCase = true)) {
+                    WavUtil.patchHeader(file)
+                }
+                if (!VoiceGate.hasVoice(st.amps, st.durationMs)) {
+                    android.util.Log.d("VIT", "recovery skip: no voice")
+                    PendingRec.clearIfPath(ctx, st.path)
+                } else {
+                    validState = st
+                    validFile = file
+                }
+            }
+        }
+        if (validState == null && orphans.isEmpty()) return
+        if (!beginRecovery()) return
+        recovering = true
+        scope.launch {
+            try {
+                if (validState != null && validFile != null) {
+                    finishTranscript(
+                        validFile, validState.startMs, VoiceGate.voicedMs(validState.amps),
+                        insertReady = false,
+                        onResult = {},
+                        amps = validState.amps
+                    )
+                }
+                for (orphan in orphans) {
+                    recoverOrphanFile(orphan)
+                }
+            } finally {
+                recovering = false
+            }
+        }
+    }
+
+    private suspend fun recoverOrphanFile(file: File) {
         if (!file.exists() || file.length() < 64) {
-            PendingRec.clearIfPath(ctx, st.path)
+            file.delete()
             return
         }
         if (file.name.endsWith(".wav", ignoreCase = true)) {
             WavUtil.patchHeader(file)
         }
-        if (!VoiceGate.hasVoice(st.amps, st.durationMs)) {
-            android.util.Log.d("VIT", "recovery skip: no voice")
-            PendingRec.clearIfPath(ctx, st.path)
-            return
-        }
-        if (!beginRecovery()) return
-        recovering = true
-        scope.launch {
-            try {
-                finishTranscript(
-                    file, st.startMs, VoiceGate.voicedMs(st.amps),
-                    insertReady = false,
-                    onResult = {},
-                    amps = st.amps
-                )
-            } finally {
-                recovering = false
+        val ts = PendingRec.timestampFromAudioName(file)
+        val raw = transcribe(file) ?: return  // API失敗時はファイル削除せず次回再試行
+        val durSec = (if (file.name.endsWith(".wav", ignoreCase = true)) WavUtil.durationSec(file) else Mp4Cut.durationSec(file)) ?: 1.0
+        val filtered = Hallucination.filter(raw, (durSec * 1000).toLong().coerceAtLeast(600L), clearMs = 500)
+        if (!filtered.isNullOrBlank()) {
+            val polished = polishAfterFilter(filtered)
+            if (polished.isNotBlank()) {
+                Prefs.addHistory(ctx, polished, ts)
+                android.util.Log.d("VIT", "recovery orphan -> history (${polished.length} chars)")
             }
         }
+        file.delete()
     }
 
     private fun recoverPendingText() {
@@ -1292,13 +1341,19 @@ class VoiceRecorder(private val ctx: Context) {
         }
     }
 
-    /** Groq の Whisper に送る。large-v3 → 失敗時だけ turbo */
+    /** Groq の Whisper に送る。large-v3 → 失敗時だけ turbo（429 等はモデル単位でクールダウン） */
     private fun groqVerbose(file: File, key: String, prompt: String): JSONObject? {
         val mediaType = (if (file.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/m4a").toMediaType()
         // 2026-11-15 駿平さん「俺が喋った内容が全く違うように捉えられてることが多い」: PC の録音 90 本で比べると、
         // 意味が変わる食い違い 14 件のうち large-v3 が合っていたのが 10 件、turbo が 3 件（速さは同じ）。
         // large-v3 を先に使い、失敗（回数制限 429 はモデルごと・廃止・通信の失敗）の時だけ今までの turbo で送り直す。
-        for (model in listOf("whisper-large-v3", "whisper-large-v3-turbo")) {
+        val sttModels = listOf("whisper-large-v3", "whisper-large-v3-turbo")
+        val candidates = sttCooldown.orderedAvailable(sttModels[0], sttModels)
+        if (candidates.isEmpty()) {
+            android.util.Log.d("VIT", "groq stt all models in cooldown; skip")
+            return null
+        }
+        for (model in candidates) {
             val body = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("file", file.name, file.asRequestBody(mediaType))
@@ -1316,7 +1371,11 @@ class VoiceRecorder(private val ctx: Context) {
             try {
                 val json = client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
-                        android.util.Log.d("VIT", "groq ${resp.code} model=$model")
+                        val retryAfter = resp.header("Retry-After")
+                        if (resp.code == 429 || resp.code in listOf(400, 404, 413)) {
+                            sttCooldown.markRateLimited(model, retryAfter)
+                        }
+                        android.util.Log.d("VIT", "groq ${resp.code} model=$model retryAfter=$retryAfter")
                         null
                     } else JSONObject(resp.body?.string() ?: "{}")
                 }

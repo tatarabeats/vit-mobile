@@ -7,9 +7,10 @@ import java.util.concurrent.ConcurrentHashMap
  * チャンク結合・モデル別クールダウン管理ロジック。Android 依存なし。
  */
 object StreamChunker {
-    const val MIN_CHUNK_SEC = 12.0
+    const val ENABLE_PROVISIONAL = false
+    const val MIN_CHUNK_SEC = 24.0
     const val PAUSE_SEC = 0.45
-    const val MAX_CHUNK_SEC = 28.0
+    const val MAX_CHUNK_SEC = 40.0
     const val MIN_VOICED_SEC = 0.8
     const val PROVISIONAL_PAUSE_SEC = 0.25
     const val PROVISIONAL_MIN_INTERVAL_MS = 2500L
@@ -93,8 +94,10 @@ object StreamChunker {
         lastVoiceSentFrame: Int,
         nowMs: Long,
         lastProvMs: Long,
-        frameSec: Double = 0.05
+        frameSec: Double = 0.05,
+        allowProvisional: Boolean = ENABLE_PROVISIONAL
     ): Int? {
+        if (!allowProvisional) return null
         if (nowMs - lastProvMs < PROVISIONAL_MIN_INTERVAL_MS) return null
         val pq = maxOf(1, (PROVISIONAL_PAUSE_SEC / frameSec).toInt())
         if (curRms.size <= pq) return null
@@ -151,7 +154,10 @@ object StreamChunker {
         return out.toString()
     }
 
-    class ModelCooldown(private val defaultCooldownMs: Long = 20_000L) {
+    class ModelCooldown(
+        private val defaultCooldownMs: Long = 20_000L,
+        private val maxCooldownMs: Long = 120_000L
+    ) {
         private val untilMs = ConcurrentHashMap<String, Long>()
 
         fun markRateLimited(
@@ -161,7 +167,7 @@ object StreamChunker {
         ) {
             val parsed = retryAfterHeader?.trim()?.toDoubleOrNull()
             val waitMs = if (parsed != null) {
-                (parsed * 1000.0).toLong().coerceIn(2_000L, 120_000L)
+                (parsed * 1000.0).toLong().coerceIn(2_000L, maxCooldownMs)
             } else {
                 defaultCooldownMs
             }

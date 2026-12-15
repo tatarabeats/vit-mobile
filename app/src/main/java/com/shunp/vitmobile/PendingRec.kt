@@ -155,4 +155,27 @@ object PendingRec {
         save(ctx, cur.copy(retries = next))
         return next <= MAX_RETRIES
     }
+
+    /** pending_rec.json に載っていない残存録音ファイル（新規録音上書き・API失敗後の孤立音声）を列挙する */
+    fun listOrphanAudioFiles(
+        ctx: Context,
+        busyPaths: Set<String> = emptySet(),
+        activePath: String? = null
+    ): List<File> {
+        val files = ctx.filesDir.listFiles() ?: return emptyList()
+        return files.filter { f ->
+            f.isFile &&
+                f.name.startsWith(AUDIO_PREFIX) &&
+                (f.name.endsWith(".wav", ignoreCase = true) || f.name.endsWith(".m4a", ignoreCase = true)) &&
+                f.length() >= 64L &&
+                f.absolutePath !in busyPaths &&
+                f.absolutePath != activePath
+        }.sortedBy { it.lastModified() }
+    }
+
+    fun timestampFromAudioName(file: File): Long {
+        val stem = file.nameWithoutExtension
+        val raw = stem.removePrefix(AUDIO_PREFIX).toLongOrNull()
+        return if (raw != null && raw > 1_000_000_000_000L) raw else file.lastModified()
+    }
 }
