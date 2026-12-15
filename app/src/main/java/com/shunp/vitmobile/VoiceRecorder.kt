@@ -67,6 +67,16 @@ class VoiceRecorder(private val ctx: Context) {
         private val GROQ_MODEL_NAMES = GROQ_MODELS.map { it.first }
         private val modelCooldown = StreamChunker.ModelCooldown()
         private val sttCooldown = StreamChunker.ModelCooldown(defaultCooldownMs = 60_000L, maxCooldownMs = 1_800_000L)
+        @Volatile
+        private var sttCooldownLoaded = false
+
+        private fun ensureSttCooldownLoaded(ctx: Context) {
+            if (sttCooldownLoaded) return
+            sttCooldownLoaded = true
+            for (m in listOf("whisper-large-v3", "whisper-large-v3-turbo")) {
+                sttCooldown.restoreUntil(m, Prefs.getSttCooldownUntil(ctx, m))
+            }
+        }
 
         @Volatile
         private var groqModel = GROQ_MODELS[0].first
@@ -1347,6 +1357,7 @@ class VoiceRecorder(private val ctx: Context) {
         // 2026-11-15 駿平さん「俺が喋った内容が全く違うように捉えられてることが多い」: PC の録音 90 本で比べると、
         // 意味が変わる食い違い 14 件のうち large-v3 が合っていたのが 10 件、turbo が 3 件（速さは同じ）。
         // large-v3 を先に使い、失敗（回数制限 429 はモデルごと・廃止・通信の失敗）の時だけ今までの turbo で送り直す。
+        ensureSttCooldownLoaded(ctx)
         val sttModels = listOf("whisper-large-v3", "whisper-large-v3-turbo")
         val candidates = sttCooldown.orderedAvailable(sttModels[0], sttModels)
         if (candidates.isEmpty()) {
@@ -1374,10 +1385,18 @@ class VoiceRecorder(private val ctx: Context) {
                         val retryAfter = resp.header("Retry-After")
                         if (resp.code == 429 || resp.code in listOf(400, 404, 413)) {
                             sttCooldown.markRateLimited(model, retryAfter)
+                            Prefs.setSttCooldownUntil(ctx, model, sttCooldown.untilTimestamp(model))
                         }
                         android.util.Log.d("VIT", "groq ${resp.code} model=$model retryAfter=$retryAfter")
                         null
-                    } else JSONObject(resp.body?.string() ?: "{}")
+                    } else {
+                        val left = resp.header("x-ratelimit-remaining-requests")?.trim()?.toIntOrNull()
+                        if (left == 0) {
+                            sttCooldown.markRateLimited(model, resp.header("Retry-After") ?: "900")
+                            Prefs.setSttCooldownUntil(ctx, model, sttCooldown.untilTimestamp(model))
+                        }
+                        JSONObject(resp.body?.string() ?: "{}")
+                    }
                 }
                 if (json != null) return json
             } catch (e: Exception) {

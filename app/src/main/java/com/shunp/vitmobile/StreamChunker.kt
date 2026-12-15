@@ -8,9 +8,9 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object StreamChunker {
     const val ENABLE_PROVISIONAL = false
-    const val MIN_CHUNK_SEC = 24.0
+    const val MIN_CHUNK_SEC = 12.0
     const val PAUSE_SEC = 0.45
-    const val MAX_CHUNK_SEC = 40.0
+    const val MAX_CHUNK_SEC = 28.0
     const val MIN_VOICED_SEC = 0.8
     const val PROVISIONAL_PAUSE_SEC = 0.25
     const val PROVISIONAL_MIN_INTERVAL_MS = 2500L
@@ -176,6 +176,12 @@ object StreamChunker {
 
         fun isAvailable(model: String, nowMs: Long = System.currentTimeMillis()): Boolean =
             nowMs >= (untilMs[model] ?: 0L)
+
+        fun untilTimestamp(model: String): Long = untilMs[model] ?: 0L
+
+        fun restoreUntil(model: String, until: Long) {
+            if (until > 0L) untilMs[model] = until
+        }
 
         fun anyAvailable(models: List<String>, nowMs: Long = System.currentTimeMillis()): Boolean =
             models.any { isAvailable(it, nowMs) }

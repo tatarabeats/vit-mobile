@@ -419,4 +419,13 @@ object Prefs {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(KEY_HISTORY).apply()
     }
+
+    fun getSttCooldownUntil(ctx: Context, model: String): Long =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getLong("stt_cd_$model", 0L)
+
+    fun setSttCooldownUntil(ctx: Context, model: String, untilMs: Long) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putLong("stt_cd_$model", untilMs).apply()
+    }
 }

@@ -1461,8 +1461,8 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val probe = inserted.trim().take(12)
         val session = ++autoEnterSession
-        // 1回目を早める（押せなければ 260ms 以降で押し直す）
-        val delays = listOf(80L, 260L, 600L, 1100L, 1800L, 2700L, 3500L)
+        // 1回目を早める（押せなければ 140ms 以降で押し直す）
+        val delays = listOf(45L, 140L, 300L, 650L, 1200L, 2000L, 3000L)
         var acted = false
         var pressedKey: String? = null
         for ((i, d) in delays.withIndex()) {
