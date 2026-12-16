@@ -49,7 +49,7 @@ run_case() {
   wait_page_ready
   sleep 1
   adb exec-out screencap -p > "shot-${mode}-before.png"
-  adb shell am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es text "$text"
+  adb shell am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es text "'$text'"
 
   local ok=0
   for i in $(seq 1 24); do
