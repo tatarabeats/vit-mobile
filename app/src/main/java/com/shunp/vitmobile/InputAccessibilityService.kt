@@ -1407,7 +1407,7 @@ class InputAccessibilityService : AccessibilityService() {
         diag("insert: failed on ${node.className} pkg=$pkg")
     }
 
-    /** ブラウザー Web 入力欄へ貼り付け、実際に入ったか確認しながら最大 4 段階で復旧する */
+    /** ブラウザー Web 入力欄へ貼り付け、遅延反映もポーリングで確認しつつ二重貼り付け無しで最大 4 段階復旧する */
     private fun insertIntoBrowserWithVerify(
         initialNode: AccessibilityNodeInfo,
         text: String,
@@ -1419,9 +1419,10 @@ class InputAccessibilityService : AccessibilityService() {
         val rawBackup = try { cm?.primaryClip } catch (_: Exception) { null }
         val backup = if (rawBackup?.description?.label?.toString() == TEMP_PASTE_LABEL) null else rawBackup
         val gen = ++pasteClipGen
-        scheduleClipRestore(backup, gen, 3500L)
+        scheduleClipRestore(backup, gen, 5000L)
 
         var anyAccepted = false
+        var finished = false
         var lastNode = initialNode
 
         fun resolveBrowserInput(fallback: AccessibilityNodeInfo): AccessibilityNodeInfo {
@@ -1430,6 +1431,13 @@ class InputAccessibilityService : AccessibilityService() {
             val r = findAppRoot()
             if (r != null) bottomInput(r)?.let { return it }
             return refreshed(fallback)
+        }
+
+        fun findLandedNode(): AccessibilityNodeInfo? {
+            val current = resolveBrowserInput(lastNode)
+            if (hasTextLandedStrict(current, existing, text)) return refreshed(current)
+            if (current !== lastNode && hasTextLandedStrict(lastNode, existing, text)) return refreshed(lastNode)
+            return null
         }
 
         fun attemptPaste(target: AccessibilityNodeInfo): Boolean {
@@ -1449,14 +1457,18 @@ class InputAccessibilityService : AccessibilityService() {
         }
 
         fun finishSuccess(target: AccessibilityNodeInfo, stage: String) {
+            if (finished) return
+            finished = true
             scheduleClipRestore(backup, gen, 150L)
             diag("insert: pasted pkg=$pkg stage=$stage len=${text.length}")
             maybeSendEnter(target, text, before)
         }
 
         fun appChangedAbort(): Boolean {
+            if (finished) return true
             val now = currentPackage()
             if (pkg != null && now != null && !now.equals(pkg, ignoreCase = true)) {
+                finished = true
                 scheduleClipRestore(backup, gen, 30L)
                 diag("insert: abort paste app changed $pkg -> $now")
                 return true
@@ -1464,71 +1476,87 @@ class InputAccessibilityService : AccessibilityService() {
             return false
         }
 
-        // Stage 0: 即時 FOCUS + ACTION_PASTE
-        attemptPaste(lastNode)
-        handler.postDelayed({
-            if (appChangedAbort()) return@postDelayed
-            if (hasTextLandedStrict(lastNode, existing, text)) {
-                finishSuccess(refreshed(lastNode), "0")
-                return@postDelayed
+        fun pollLanded(
+            delaysMs: List<Long>,
+            idx: Int,
+            onLanded: (AccessibilityNodeInfo) -> Unit,
+            onNotLanded: () -> Unit
+        ) {
+            if (idx >= delaysMs.size) {
+                onNotLanded()
+                return
             }
-            // Stage 1: ACTION_CLICK + ACTION_FOCUS してから貼り付け
+            handler.postDelayed({
+                if (appChangedAbort()) return@postDelayed
+                findLandedNode()?.let { hit ->
+                    onLanded(hit)
+                    return@postDelayed
+                }
+                pollLanded(delaysMs, idx + 1, onLanded, onNotLanded)
+            }, delaysMs[idx])
+        }
+
+        fun runStage3() {
+            findLandedNode()?.let { finishSuccess(it, "2-late"); return }
+            diag("insert: paste retry stage=3 pkg=$pkg")
+            lastNode = resolveBrowserInput(lastNode)
+            val stOk = setTextOnNode(lastNode, currentText(lastNode), text)
+            if (stOk) anyAccepted = true
+            handler.postDelayed({
+                if (appChangedAbort()) return@postDelayed
+                findLandedNode()?.let { finishSuccess(it, "3"); return@postDelayed }
+                val checkNode = refreshed(lastNode)
+                if (checkNode.text == null && anyAccepted) {
+                    finishSuccess(checkNode, "3-opaque")
+                } else {
+                    finished = true
+                    scheduleClipRestore(backup, gen, 30L)
+                    diag("insert: failed to land pkg=$pkg")
+                }
+            }, 140)
+        }
+
+        fun runStage2() {
+            findLandedNode()?.let { finishSuccess(it, "1-late"); return }
+            diag("insert: paste retry stage=2 pkg=$pkg")
+            lastNode = resolveBrowserInput(lastNode)
+            val tapRect = Rect()
+            lastNode.getBoundsInScreen(tapRect)
+            if (tapRect.width() > 0 && tapRect.height() > 0) {
+                tapAt(tapRect.exactCenterX(), tapRect.exactCenterY())
+            } else {
+                lastNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
+            handler.postDelayed({
+                if (appChangedAbort()) return@postDelayed
+                findLandedNode()?.let { finishSuccess(it, "1-late"); return@postDelayed }
+                lastNode = resolveBrowserInput(lastNode)
+                val ok2 = attemptPaste(lastNode)
+                val delays = if (ok2) listOf(100L, 140L, 200L) else listOf(80L)
+                pollLanded(delays, 0, { finishSuccess(it, "2") }, { runStage3() })
+            }, 240)
+        }
+
+        fun runStage1() {
+            findLandedNode()?.let { finishSuccess(it, "0-late"); return }
             diag("insert: paste retry stage=1 pkg=$pkg")
             lastNode = resolveBrowserInput(lastNode)
             lastNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             lastNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             handler.postDelayed({
                 if (appChangedAbort()) return@postDelayed
+                findLandedNode()?.let { finishSuccess(it, "0-late"); return@postDelayed }
                 lastNode = resolveBrowserInput(lastNode)
-                attemptPaste(lastNode)
-                handler.postDelayed({
-                    if (appChangedAbort()) return@postDelayed
-                    if (hasTextLandedStrict(lastNode, existing, text)) {
-                        finishSuccess(refreshed(lastNode), "1")
-                        return@postDelayed
-                    }
-                    // Stage 2: 実タップで Blink キャレットを立ててから貼り付け
-                    diag("insert: paste retry stage=2 pkg=$pkg")
-                    lastNode = resolveBrowserInput(lastNode)
-                    val tapRect = Rect()
-                    lastNode.getBoundsInScreen(tapRect)
-                    if (tapRect.width() > 0 && tapRect.height() > 0) {
-                        tapAt(tapRect.exactCenterX(), tapRect.exactCenterY())
-                    } else {
-                        lastNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    }
-                    handler.postDelayed({
-                        if (appChangedAbort()) return@postDelayed
-                        lastNode = resolveBrowserInput(lastNode)
-                        attemptPaste(lastNode)
-                        handler.postDelayed({
-                            if (appChangedAbort()) return@postDelayed
-                            if (hasTextLandedStrict(lastNode, existing, text)) {
-                                finishSuccess(refreshed(lastNode), "2")
-                                return@postDelayed
-                            }
-                            // Stage 3: SET_TEXT フォールバック
-                            diag("insert: paste retry stage=3 pkg=$pkg")
-                            lastNode = resolveBrowserInput(lastNode)
-                            val stOk = setTextOnNode(lastNode, currentText(lastNode), text)
-                            if (stOk) anyAccepted = true
-                            handler.postDelayed({
-                                if (appChangedAbort()) return@postDelayed
-                                val checkNode = refreshed(lastNode)
-                                if (hasTextLandedStrict(checkNode, existing, text)) {
-                                    finishSuccess(checkNode, "3")
-                                } else if (checkNode.text == null && anyAccepted) {
-                                    finishSuccess(checkNode, "3-opaque")
-                                } else {
-                                    scheduleClipRestore(backup, gen, 30L)
-                                    diag("insert: failed to land pkg=$pkg")
-                                }
-                            }, 120)
-                        }, 150)
-                    }, 240)
-                }, 140)
-            }, 140)
-        }, 120)
+                val ok1 = attemptPaste(lastNode)
+                val delays = if (ok1) listOf(100L, 140L, 200L) else listOf(80L)
+                pollLanded(delays, 0, { finishSuccess(it, "1") }, { runStage2() })
+            }, 160)
+        }
+
+        // Stage 0: 即時 FOCUS + ACTION_PASTE、最大 500ms まで遅延反映を確認
+        val ok0 = attemptPaste(lastNode)
+        val delays0 = if (ok0) listOf(80L, 100L, 140L, 180L) else listOf(80L)
+        pollLanded(delays0, 0, { finishSuccess(it, "0") }, { runStage1() })
     }
 
     private fun scheduleClipRestore(backup: android.content.ClipData?, gen: Long, delayMs: Long) {
