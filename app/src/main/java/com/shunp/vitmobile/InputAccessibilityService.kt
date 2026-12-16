@@ -369,10 +369,12 @@ class InputAccessibilityService : AccessibilityService() {
         if (looksLikeInput(src) && !GeminiHost.isBrowserAddressBar(src)) {
             val r = Rect()
             src.getBoundsInScreen(r)
-            lastFocusedBounds = r
-            lastFocusedPackage = src.packageName?.toString()
-            lastFocusedClass = src.className?.toString()
-            Log.d(TAG, "remember input: pkg=${lastFocusedPackage} class=${lastFocusedClass} bounds=$r")
+            if (r.width() > 0 && r.height() > 0) {
+                lastFocusedBounds = r
+                lastFocusedPackage = src.packageName?.toString()
+                lastFocusedClass = src.className?.toString()
+                Log.d(TAG, "remember input: pkg=${lastFocusedPackage} class=${lastFocusedClass} bounds=$r")
+            }
         }
     }
 
@@ -1186,34 +1188,47 @@ class InputAccessibilityService : AccessibilityService() {
         return best
     }
 
-    /** 前面アプリで、今カーソルが入っている入力欄 */
+    /** 前面アプリで、今カーソルが入っている入力欄（高さ 0px・非表示ノードは除外） */
     fun findFocusedInput(): AccessibilityNodeInfo? {
         val own = packageName
         val f = try { findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
-        if (f != null && f.packageName?.toString() != own && looksLikeInput(f)) return f
+        if (f != null && f.packageName?.toString() != own && isUsableInput(f)) return f
         val root = findAppRoot() ?: return null
         val g = try { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) } catch (_: Exception) { null }
-        if (g != null && looksLikeInput(g)) return g
+        if (isUsableInput(g)) return g
         val a = try { root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY) } catch (_: Exception) { null }
-        if (a != null && looksLikeInput(a)) return a
+        if (isUsableInput(a)) return a
         return null
+    }
+
+    private fun isUsableInput(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null || !looksLikeInput(node) || !node.isVisibleToUser) return false
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return r.width() > 0 && r.height() > 0
     }
 
     /**
      * 文字を入れる先を決める。
-     *  1) カーソルが入っている入力欄
+     *  1) カーソルが入っている入力欄（AI チャット中はアドレスバーを除外）
      *  2) 録音前に触っていた入力欄（同じアプリの中だけ）
      *  3) 自動送信の対象アプリ（AIチャット等）なら、画面の一番下の入力欄を自分で選ぶ。
      *     チャットは入力欄が実質1つなので、タップしていなくても入れてよい（駿平 2026-10-06）。
      *     それ以外のアプリ（ブラウザ等）では勝手に検索欄へ入る事故があったので、選んだ欄にだけ入れる。
      */
     private fun findTargetInput(): AccessibilityNodeInfo? {
-        findFocusedInput()?.let { return it }
+        val root = findAppRoot()
+        val pkg = root?.packageName?.toString()
+        val asApp = if (root != null) GeminiHost.appPackage(pkg, root) else pkg
+        val isAutoTarget = Prefs.isAutoEnterApp(this, asApp)
+
+        val focused = findFocusedInput()
+        if (focused != null && (!isAutoTarget || !GeminiHost.isBrowserAddressBar(focused))) {
+            return focused
+        }
         recoverLastInput()?.let { return it }
-        val root = findAppRoot() ?: return null
-        val pkg = root.packageName?.toString()
-        val asApp = GeminiHost.appPackage(pkg, root)
-        if (!Prefs.isAutoEnterApp(this, asApp)) {
+        if (root == null) return null
+        if (!isAutoTarget) {
             if (pkg != asApp || GeminiHost.isHost(pkg)) diag("insert: not target pkg=$pkg as=$asApp")
             return null
         }
@@ -1231,16 +1246,17 @@ class InputAccessibilityService : AccessibilityService() {
     private var collapsedBarOpenedAt = 0L
 
     /**
-     * Google アプリの AI モードは、答えが出た後の画面だと入力欄が「質問する」の帯に畳まれていて、
-     * 文字を入れられる欄が無い。帯を1回押して欄を開く（2026-12-06 駿平さん
-     * 「google検索のaiモードでも、ちゃんと入力されるようにしてほしいな」。12:29 に no input found）。
+     * Google アプリやブラウザー Web 版 AI モードの答えの画面で入力欄が「質問する」「追加の質問」等に畳まれている場合、
+     * 帯を 1 回押して欄を開く。
      */
     private fun expandCollapsedBar(root: AccessibilityNodeInfo, pkg: String?) {
         if (android.os.SystemClock.uptimeMillis() - collapsedBarOpenedAt < 2500) return
-        val bar = findById(root, GeminiHost.COLLAPSED_BARS) ?: run {
-            diag("insert: no editable and no folded bar pkg=$pkg")
-            return
-        }
+        val bar = findById(root, GeminiHost.COLLAPSED_BARS)
+            ?: (if (pkg in GeminiHost.BROWSERS) findCollapsedBarByLabel(root) else null)
+            ?: run {
+                diag("insert: no editable and no folded bar pkg=$pkg")
+                return
+            }
         val r = Rect()
         bar.getBoundsInScreen(r)
         if (r.isEmpty) return
@@ -1251,6 +1267,37 @@ class InputAccessibilityService : AccessibilityService() {
         val clicked = c != null && c.isClickable && c.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         if (!clicked) tapAt(r.exactCenterX(), r.exactCenterY())
         diag("insert: opened collapsed bar click=$clicked pkg=$pkg")
+    }
+
+    private fun findCollapsedBarByLabel(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val screenH = resources.displayMetrics.heightPixels
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        while (stack.isNotEmpty() && seen < 1500) {
+            val n = stack.removeLast()
+            seen++
+            if (n.isVisibleToUser && !n.isEditable) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.width() > 0 && r.height() > 0 && r.centerY() >= screenH / 2) {
+                    val text = buildString {
+                        append(n.contentDescription?.toString() ?: "")
+                        append(" ")
+                        append(n.text?.toString() ?: "")
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            append(" ")
+                            append(n.hintText?.toString() ?: "")
+                        }
+                    }
+                    if (GeminiHost.COLLAPSED_BAR_LABELS.any { text.contains(it, ignoreCase = true) }) {
+                        return n
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
+        }
+        return null
     }
 
     private fun findById(root: AccessibilityNodeInfo, ends: List<String>): AccessibilityNodeInfo? {
@@ -1321,14 +1368,20 @@ class InputAccessibilityService : AccessibilityService() {
             diag("insert: no input found pkg=${currentPackage()}")
             return
         }
-        Log.d(TAG, "node class=${node.className} pkg=${node.packageName} focused=${node.isFocused} editable=${node.isEditable}")
+        val nr = Rect()
+        node.getBoundsInScreen(nr)
+        Log.d(TAG, "node class=${node.className} pkg=${node.packageName} focused=${node.isFocused} editable=${node.isEditable} bounds=$nr")
         val pkg = node.packageName?.toString()
         val before = snapshotClickables(findAppRoot())
         val existing = currentText(node)
 
-        // まず SET_TEXT。クリップボードを汚さずに書き込める（ブラウザーの Web 入力欄は失敗するため即貼り付け）
+        // ブラウザー Web 入力欄は SET_TEXT を無視することが多いためクリップボード貼り付けを使い、必ず着地検証・段階復旧する
         val preferClipboard = pkg in GeminiHost.BROWSERS && !GeminiHost.isBrowserAddressBar(node)
-        if (direct && !preferClipboard && setTextOnNode(node, existing, text)) {
+        if (preferClipboard) {
+            insertIntoBrowserWithVerify(node, text, existing, before, pkg)
+            return
+        }
+        if (direct && setTextOnNode(node, existing, text)) {
             // SET_TEXT が true を返しても反映しないアプリがあるので、入ったか確かめてから次へ
             handler.postDelayed({
                 if (textLanded(node, existing, text)) {
@@ -1352,6 +1405,155 @@ class InputAccessibilityService : AccessibilityService() {
             return
         }
         diag("insert: failed on ${node.className} pkg=$pkg")
+    }
+
+    /** ブラウザー Web 入力欄へ貼り付け、実際に入ったか確認しながら最大 4 段階で復旧する */
+    private fun insertIntoBrowserWithVerify(
+        initialNode: AccessibilityNodeInfo,
+        text: String,
+        existing: String,
+        before: List<Spot>,
+        pkg: String?
+    ) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val rawBackup = try { cm?.primaryClip } catch (_: Exception) { null }
+        val backup = if (rawBackup?.description?.label?.toString() == TEMP_PASTE_LABEL) null else rawBackup
+        val gen = ++pasteClipGen
+        scheduleClipRestore(backup, gen, 3500L)
+
+        var anyAccepted = false
+        var lastNode = initialNode
+
+        fun resolveBrowserInput(fallback: AccessibilityNodeInfo): AccessibilityNodeInfo {
+            val f = findFocusedInput()
+            if (f != null && !GeminiHost.isBrowserAddressBar(f)) return f
+            val r = findAppRoot()
+            if (r != null) bottomInput(r)?.let { return it }
+            return refreshed(fallback)
+        }
+
+        fun attemptPaste(target: AccessibilityNodeInfo): Boolean {
+            if (cm == null) return false
+            return try {
+                cm.setPrimaryClip(createTempPasteClip(text))
+                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                var ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                if (!ok) {
+                    Thread.sleep(60)
+                    ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                }
+                if (ok) anyAccepted = true
+                Log.d(TAG, "clipboard paste ok=$ok (browser)")
+                ok
+            } catch (_: Exception) { false }
+        }
+
+        fun finishSuccess(target: AccessibilityNodeInfo, stage: String) {
+            scheduleClipRestore(backup, gen, 150L)
+            diag("insert: pasted pkg=$pkg stage=$stage len=${text.length}")
+            maybeSendEnter(target, text, before)
+        }
+
+        fun appChangedAbort(): Boolean {
+            val now = currentPackage()
+            if (pkg != null && now != null && !now.equals(pkg, ignoreCase = true)) {
+                scheduleClipRestore(backup, gen, 30L)
+                diag("insert: abort paste app changed $pkg -> $now")
+                return true
+            }
+            return false
+        }
+
+        // Stage 0: 即時 FOCUS + ACTION_PASTE
+        attemptPaste(lastNode)
+        handler.postDelayed({
+            if (appChangedAbort()) return@postDelayed
+            if (hasTextLandedStrict(lastNode, existing, text)) {
+                finishSuccess(refreshed(lastNode), "0")
+                return@postDelayed
+            }
+            // Stage 1: ACTION_CLICK + ACTION_FOCUS してから貼り付け
+            diag("insert: paste retry stage=1 pkg=$pkg")
+            lastNode = resolveBrowserInput(lastNode)
+            lastNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            lastNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            handler.postDelayed({
+                if (appChangedAbort()) return@postDelayed
+                lastNode = resolveBrowserInput(lastNode)
+                attemptPaste(lastNode)
+                handler.postDelayed({
+                    if (appChangedAbort()) return@postDelayed
+                    if (hasTextLandedStrict(lastNode, existing, text)) {
+                        finishSuccess(refreshed(lastNode), "1")
+                        return@postDelayed
+                    }
+                    // Stage 2: 実タップで Blink キャレットを立ててから貼り付け
+                    diag("insert: paste retry stage=2 pkg=$pkg")
+                    lastNode = resolveBrowserInput(lastNode)
+                    val tapRect = Rect()
+                    lastNode.getBoundsInScreen(tapRect)
+                    if (tapRect.width() > 0 && tapRect.height() > 0) {
+                        tapAt(tapRect.exactCenterX(), tapRect.exactCenterY())
+                    } else {
+                        lastNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    }
+                    handler.postDelayed({
+                        if (appChangedAbort()) return@postDelayed
+                        lastNode = resolveBrowserInput(lastNode)
+                        attemptPaste(lastNode)
+                        handler.postDelayed({
+                            if (appChangedAbort()) return@postDelayed
+                            if (hasTextLandedStrict(lastNode, existing, text)) {
+                                finishSuccess(refreshed(lastNode), "2")
+                                return@postDelayed
+                            }
+                            // Stage 3: SET_TEXT フォールバック
+                            diag("insert: paste retry stage=3 pkg=$pkg")
+                            lastNode = resolveBrowserInput(lastNode)
+                            val stOk = setTextOnNode(lastNode, currentText(lastNode), text)
+                            if (stOk) anyAccepted = true
+                            handler.postDelayed({
+                                if (appChangedAbort()) return@postDelayed
+                                val checkNode = refreshed(lastNode)
+                                if (hasTextLandedStrict(checkNode, existing, text)) {
+                                    finishSuccess(checkNode, "3")
+                                } else if (checkNode.text == null && anyAccepted) {
+                                    finishSuccess(checkNode, "3-opaque")
+                                } else {
+                                    scheduleClipRestore(backup, gen, 30L)
+                                    diag("insert: failed to land pkg=$pkg")
+                                }
+                            }, 120)
+                        }, 150)
+                    }, 240)
+                }, 140)
+            }, 140)
+        }, 120)
+    }
+
+    private fun scheduleClipRestore(backup: android.content.ClipData?, gen: Long, delayMs: Long) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        handler.postDelayed({
+            if (gen != pasteClipGen) return@postDelayed
+            try {
+                if (backup != null) {
+                    cm.setPrimaryClip(backup)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip()
+                }
+            } catch (_: Exception) {}
+        }, delayMs)
+    }
+
+    private fun normalizeSpaces(s: String): String = s.trim().replace(Regex("\\s+"), " ")
+
+    private fun hasTextLandedStrict(node: AccessibilityNodeInfo, existing: String, text: String): Boolean {
+        val probe = normalizeSpaces(text).take(10)
+        val n = refreshed(node)
+        val actual = normalizeSpaces(currentText(n))
+        if (actual.isEmpty()) return false
+        val oldNorm = normalizeSpaces(existing)
+        return actual != oldNorm && (probe.isEmpty() || actual.contains(probe))
     }
 
     /** 入力欄の今の中身。何も無い時にヒント文（「メッセージ」等）を返すアプリがあるので除く */
@@ -1443,14 +1645,24 @@ class InputAccessibilityService : AccessibilityService() {
     private fun snapshotClickables(root: AccessibilityNodeInfo?): List<Spot> {
         if (root == null) return emptyList()
         val out = mutableListOf<Spot>()
-        fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null) return
-            if (n.isClickable && n.isVisibleToUser) {
-                out.add(Spot(spotKey(n), n.isEnabled))
+        val minBottom = resources.displayMetrics.heightPixels / 4
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        try {
+            while (stack.isNotEmpty() && seen < 1200) {
+                val n = stack.removeLast()
+                seen++
+                if (n.isClickable && n.isVisibleToUser) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0 && r.bottom >= minBottom) {
+                        out.add(Spot(spotKey(n), n.isEnabled))
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i))
-        }
-        try { walk(root) } catch (_: Exception) {}
+        } catch (_: Exception) {}
         return out
     }
 
@@ -1537,8 +1749,12 @@ class InputAccessibilityService : AccessibilityService() {
         fun walk(n: AccessibilityNodeInfo?) {
             if (n == null || hit != null) return
             if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key && !hasBadLabel(n)) {
-                hit = n
-                return
+                val rr = Rect()
+                n.getBoundsInScreen(rr)
+                if (rr.width() > 0 && rr.height() > 0) {
+                    hit = n
+                    return
+                }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
@@ -1554,11 +1770,11 @@ class InputAccessibilityService : AccessibilityService() {
         diag("attempt=$attempt retap same button tap=$ok rect=$r")
     }
 
-    /** 本人か子孫（3段まで）に「停止」「音声」などの語があるか */
+    /** 本人か子孫（3段まで）に「停止」「音声」「Google Account」などの誤爆語があるか */
     private fun hasBadLabel(n: AccessibilityNodeInfo, depth: Int = 0): Boolean {
         val label = ((n.contentDescription?.toString() ?: "") + " " + (n.text?.toString() ?: "") + " " +
-            (n.viewIdResourceName?.substringAfterLast('/') ?: "")).lowercase()
-        if (notSendWords.any { label.contains(it) }) return true
+            (n.viewIdResourceName?.substringAfterLast('/') ?: ""))
+        if (SendButtonMatcher.isBadLabel(label)) return true
         if (depth >= 3) return false
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
@@ -1577,7 +1793,12 @@ class InputAccessibilityService : AccessibilityService() {
         last: Boolean
     ): String? {
         val root = findAppRoot()
-        val focus = findFocusedInput() ?: fallback
+        var focus = findFocusedInput()?.takeIf { !GeminiHost.isBrowserAddressBar(it) } ?: refreshed(fallback)
+        val fr = Rect()
+        try { focus.getBoundsInScreen(fr) } catch (_: Exception) {}
+        if ((fr.isEmpty || GeminiHost.isBrowserAddressBar(focus)) && root != null) {
+            bottomInput(root)?.let { focus = it }
+        }
 
         // IME の実行キー（ACTION_IME_ENTER）は true を返すのに実際には送信されない
         // アプリがある（Claude で確認・2026-08-14）。当てにせず、送信ボタンを押しに行く。
@@ -1671,21 +1892,8 @@ class InputAccessibilityService : AccessibilityService() {
         diag(sb.toString())
     }
 
-    private val sendWords = listOf("送信", "送る", "send", "submit", "post", "reply")
-    /** 送信ボタンの隣にいる、押すと困るもの（音声モード・停止・添付など） */
-    private val notSendWords = listOf(
-        "voice", "mic", "音声", "マイク", "dictat", "stop", "停止", "attach", "添付", "feedback",
-        "消去", "クリア", "clear", "url", "編集", "edit", "コピー", "copy",
-        "アップロード", "upload", "画像", "image", "カメラ", "camera", "ファイル", "file",
-        "メニュー", "menu", "新しいタブ", "new tab", "閉じる", "close", "履歴", "history"
-    )
-
     /**
-     * 送信ボタンを探す。3通りで当たりに行く:
-     *  1) ラベル（contentDescription / text / viewId）に「送信」系の語があるもの
-     *  2) 文字を入れる前には無かった／押せなかったのに、入れた後に押せるようになったもの
-     *     （チャットUIは文字が入ると送信ボタンが出る・有効になる。アイコンだけのアプリもこれで拾う）
-     *  3) 最後の1回だけ: 入力欄の右側にある一番右の小さい押せるもの
+     * 送信ボタンを探す（SendButtonMatcher に判定を委譲）。
      */
     private fun findSendButton(
         root: AccessibilityNodeInfo?,
@@ -1708,67 +1916,92 @@ class InputAccessibilityService : AccessibilityService() {
 
         val ir = Rect()
         try { input.getBoundsInScreen(ir) } catch (_: Exception) {}
-        val band = maxOf(ir.height(), (resources.displayMetrics.density * 72).toInt())
-        fun nearInput(r: Rect): Boolean =
-            ir.isEmpty || r.centerY() in (ir.top - band)..(ir.bottom + band)
+        if (ir.isEmpty) {
+            try { bottomInput(root)?.getBoundsInScreen(ir) } catch (_: Exception) {}
+        }
+        val inputBox = if (ir.width() > 0 && ir.height() > 0) {
+            SendButtonMatcher.Box(ir.left, ir.top, ir.right, ir.bottom)
+        } else null
 
-        var byLabel: AccessibilityNodeInfo? = null
-        var byLabelY = -1
-        val clickables = mutableListOf<Pair<AccessibilityNodeInfo, Rect>>()
+        val density = resources.displayMetrics.density
+        val screenH = resources.displayMetrics.heightPixels
+        val maxLabelParentW = if (ir.isEmpty) Int.MAX_VALUE else maxOf((ir.width() * 0.6f).toInt(), (density * 72f).toInt())
 
-        fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null) return
-            val r = Rect()
-            n.getBoundsInScreen(r)
+        val nodes = mutableListOf<AccessibilityNodeInfo>()
+        val candidates = mutableListOf<SendButtonMatcher.SendCandidate>()
+        val promotedSendIdx = mutableSetOf<Int>()
+        val nodeIndex = java.util.IdentityHashMap<AccessibilityNodeInfo, Int>()
 
+        fun addClickable(n: AccessibilityNodeInfo, r: Rect): Int {
+            nodeIndex[n]?.let { return it }
+            val idx = nodes.size
+            nodeIndex[n] = idx
+            nodes.add(n)
             val label = buildString {
                 append(n.contentDescription?.toString() ?: "")
                 append(" ")
                 append(n.text?.toString() ?: "")
                 append(" ")
                 append(n.viewIdResourceName?.substringAfterLast('/') ?: "")
-            }.trim().lowercase()
-            val bad = notSendWords.any { label.contains(it) }
-            // 入力欄そのもの（「これを送信して」と喋った本文など）は送信ボタンではない
-            if (!n.isEditable && label.isNotEmpty() && label.length <= 40 && !bad &&
-                sendWords.any { label.contains(it) }
+            }
+            candidates.add(
+                SendButtonMatcher.SendCandidate(
+                    key = spotKey(n),
+                    bounds = SendButtonMatcher.Box(r.left, r.top, r.right, r.bottom),
+                    hasSendLabel = SendButtonMatcher.isSendLabel(label),
+                    hasBadLabel = hasBadLabel(n),
+                    enabled = n.isEnabled,
+                    visible = n.isVisibleToUser,
+                    editable = n.isEditable
+                )
+            )
+            return idx
+        }
+
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        while (stack.isNotEmpty() && seen < 1800) {
+            val n = stack.removeLast()
+            seen++
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (n.isClickable && n.isEnabled && n.isVisibleToUser && !n.isEditable &&
+                r.width() > 0 && r.height() > 0
             ) {
-                val t = clickableSelfOrParent(n)
-                val tr0 = Rect()
-                t?.getBoundsInScreen(tr0)
-                // 入力欄ごと包む大きな枠まで親をたどった場合は採らない
-                if (t != null && !t.isEditable && !hasBadLabel(t) && (ir.isEmpty || tr0.width() <= ir.width() * 0.6f)) {
-                    val tr = Rect()
-                    t.getBoundsInScreen(tr)
-                    if (nearInput(tr) && tr.centerY() > byLabelY) { byLabelY = tr.centerY(); byLabel = t }
+                addClickable(n, r)
+            }
+            if (!n.isEditable && n.isVisibleToUser) {
+                val label = buildString {
+                    append(n.contentDescription?.toString() ?: "")
+                    append(" ")
+                    append(n.text?.toString() ?: "")
+                    append(" ")
+                    append(n.viewIdResourceName?.substringAfterLast('/') ?: "")
+                }
+                if (SendButtonMatcher.isSendLabel(label)) {
+                    val t = clickableSelfOrParent(n)
+                    if (t != null && !t.isEditable && t.isVisibleToUser && !hasBadLabel(t)) {
+                        val tr = Rect()
+                        t.getBoundsInScreen(tr)
+                        if (tr.width() > 0 && tr.height() > 0 && tr.width() <= maxLabelParentW) {
+                            val idx = addClickable(t, tr)
+                            promotedSendIdx.add(idx)
+                        }
+                    }
                 }
             }
-            if (n.isClickable && n.isEnabled && n.isVisibleToUser && !n.isEditable &&
-                r.width() > 0 && r.height() > 0 && !bad && !hasBadLabel(n)
-            ) {
-                clickables.add(n to Rect(r))
-            }
-            for (i in 0 until n.childCount) walk(n.getChild(i))
+            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
         }
-        walk(root)
 
-        if (byLabel != null) return byLabel
-
-        val maxW = if (ir.isEmpty) Int.MAX_VALUE else (ir.width() * 0.5f).toInt().coerceAtLeast(1)
-        val small = clickables.filter { (_, r) -> nearInput(r) && r.width() <= maxW }
-
-        // 2) 文字を入れて新しく押せるようになったもの（同じ名前の部品が前から押せたものは除く）
+        val finalCandidates = candidates.mapIndexed { idx, c ->
+            if (idx in promotedSendIdx && !c.hasSendLabel) c.copy(hasSendLabel = true) else c
+        }
         val wasEnabled = before.filter { it.enabled }.map { it.key }.toSet()
-        val appeared = if (before.isEmpty()) emptyList() else small.filter { (n, _) -> spotKey(n) !in wasEnabled }
-        appeared.maxByOrNull { (_, r) -> r.right * 4 + r.bottom }?.let { return it.first }
-
-        if (!allowGuess) return null
-
-        // 3) 入力欄の右側で一番右のもの
-        return small
-            .filter { (_, r) -> ir.isEmpty || r.centerX() > ir.centerX() }
-            .maxByOrNull { (_, r) -> r.right * 4 + r.bottom }
-            ?.first
+        val picked = SendButtonMatcher.pick(inputBox, finalCandidates, wasEnabled, density, screenH, allowGuess)
+            ?: return null
+        val hitIdx = finalCandidates.indexOfFirst { it === picked }
+        return nodes.getOrNull(hitIdx)
     }
 
     /**
@@ -1781,6 +2014,16 @@ class InputAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString() ?: return null
         if (!pkg.equals(lastFocusedPackage ?: "", ignoreCase = true)) return null
         val bounds = lastFocusedBounds ?: return null
+        if (pkg in GeminiHost.BROWSERS && Prefs.isAutoEnterApp(this, GeminiHost.appPackage(pkg, root))) {
+            val bottom = bottomInput(root)
+            if (bottom != null) {
+                val br = Rect()
+                bottom.getBoundsInScreen(br)
+                if (kotlin.math.abs(br.centerY() - bounds.centerY()) > 300) {
+                    return null
+                }
+            }
+        }
         // 座標が完全一致しなければ、同じ種類で近くにある入力欄だけ拾う（キーボードの出入りで少しずれる分）。
         // 画面のどこかの入力欄に入れると、触っていない検索欄に入る事故になる
         val n = searchByBounds(root, bounds) ?: searchNear(root, bounds) ?: return null
@@ -1807,15 +2050,17 @@ class InputAccessibilityService : AccessibilityService() {
         var only: AccessibilityNodeInfo? = null
         fun walk(n: AccessibilityNodeInfo?) {
             if (n == null) return
-            if (n.isVisibleToUser && looksLikeInput(n) &&
+            if (n.isVisibleToUser && looksLikeInput(n) && !GeminiHost.isBrowserAddressBar(n) &&
                 (lastFocusedClass == null || n.className?.toString() == lastFocusedClass)
             ) {
                 val r = Rect()
                 n.getBoundsInScreen(r)
-                val d = kotlin.math.abs(r.centerX() - target.centerX()) + kotlin.math.abs(r.centerY() - target.centerY())
-                if (d <= limit && d < bestD) { bestD = d; best = n }
-                sameKind++
-                only = n
+                if (r.width() > 0 && r.height() > 0) {
+                    val d = kotlin.math.abs(r.centerX() - target.centerX()) + kotlin.math.abs(r.centerY() - target.centerY())
+                    if (d <= limit && d < bestD) { bestD = d; best = n }
+                    sameKind++
+                    only = n
+                }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
@@ -1827,7 +2072,9 @@ class InputAccessibilityService : AccessibilityService() {
     private fun searchByBounds(node: AccessibilityNodeInfo, target: Rect): AccessibilityNodeInfo? {
         val r = Rect()
         node.getBoundsInScreen(r)
-        if (r == target && looksLikeInput(node)) return node
+        if (r == target && r.width() > 0 && r.height() > 0 &&
+            node.isVisibleToUser && looksLikeInput(node) && !GeminiHost.isBrowserAddressBar(node)
+        ) return node
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
             val found = searchByBounds(child, target)

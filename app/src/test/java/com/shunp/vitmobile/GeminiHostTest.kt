@@ -78,6 +78,13 @@ class GeminiHostTest {
     @Test fun googleAiModeInBrowserCountsAsGemini() {
         assertEquals(GeminiHost.GEMINI, GeminiHost.mapPackage(brave, sequenceOf(""),
             sequenceOf("AI モードの検索履歴", "Google ホームへ", "AI モードの会話", "sofi に対する AI モードの回答", "画像をアップロード")))
+        assertEquals(GeminiHost.GEMINI, GeminiHost.mapPackage(brave, sequenceOf(""),
+            sequenceOf("Google ホームへ", "追加の質問", "AI モードで質問する")))
+    }
+
+    @Test fun collapsedBarLabelsIncludeAiModeFollowUp() {
+        assertEquals(true, GeminiHost.COLLAPSED_BAR_LABELS.any { "追加の質問をする".contains(it) })
+        assertEquals(true, GeminiHost.COLLAPSED_BAR_LABELS.any { "Ask anything".contains(it) })
     }
 
     @Test fun normalGoogleSearchInBrowserStaysBrowser() {

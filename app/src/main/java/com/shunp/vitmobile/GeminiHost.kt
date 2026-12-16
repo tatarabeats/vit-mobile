@@ -26,6 +26,8 @@ object GeminiHost {
     const val ANTIGRAVITY = "com.google.antigravity"
     /** 押すと入力欄が開く、畳まれた帯（AI モードの答えの画面の「質問する」。2026-12-06 実機で確かめた） */
     val COLLAPSED_BARS = listOf("searchbox_aim_search_bar")
+    /** ブラウザー Web 版 AI モードの畳まれた入力バー用ラベル */
+    val COLLAPSED_BAR_LABELS = listOf("追加の質問", "質問する", "AI モードで質問", "Ask anything", "Ask a follow-up")
     /** WebAPK を動かすブラウザー。WebAPK の画面はこの名前で届く */
     val BROWSERS = listOf("com.brave.browser_shunpei", "com.brave.browser", "com.android.chrome")
 
@@ -63,6 +65,7 @@ object GeminiHost {
         Rule(BROWSERS, GEMINI,
             nodeMarks = listOf(
                 "AI モードの検索履歴", "AI モードの会話", "AI モードの回答",
+                "追加の質問", "AI モードで質問", "Ask a follow-up",
                 "AI Mode history", "AI Mode conversation", "AI Mode response"
             ),
             screenMarks = listOf("Google ホームへ", "google.com/search", "Google Home", "画像をアップロード"),
