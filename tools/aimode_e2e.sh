@@ -62,7 +62,7 @@ subs = [e for e in evs if e.get('kind') == 'submitted']
 if bads:
     print('BAD_CLICK detected:', bads)
     sys.exit(2)
-if any(e.get('text') == sys.argv[1] for e in subs):
+if any((e.get('text') or '').strip() == sys.argv[1] for e in subs):
     print('MATCHED:', subs)
     sys.exit(0)
 sys.exit(1)

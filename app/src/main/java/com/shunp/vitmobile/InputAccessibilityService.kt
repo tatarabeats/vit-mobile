@@ -1794,6 +1794,11 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val r = Rect()
         b.getBoundsInScreen(r)
+        val ime = imeTop()
+        if (ime > 0 && r.centerY() >= ime) {
+            diag("attempt=$attempt retap skip behind ime rect=$r ime=$ime")
+            return
+        }
         val ok = tapAt(r.exactCenterX(), r.exactCenterY())
         diag("attempt=$attempt retap same button tap=$ok rect=$r")
     }
@@ -1854,6 +1859,11 @@ class InputAccessibilityService : AccessibilityService() {
         val isBrowser = focus.packageName?.toString() in GeminiHost.BROWSERS ||
             root?.packageName?.toString() in GeminiHost.BROWSERS
         if (isBrowser) {
+            val ime = imeTop()
+            if (ime > 0 && r.centerY() >= ime) {
+                diag("attempt=$attempt skip behind ime rect=$r ime=$ime")
+                return null
+            }
             // ブラウザー内 Web ボタンは ACTION_CLICK を無視することが多いため、先に実タップを試す
             if (tapAt(r.exactCenterX(), r.exactCenterY())) {
                 diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
