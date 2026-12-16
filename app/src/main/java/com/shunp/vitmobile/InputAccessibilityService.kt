@@ -23,7 +23,21 @@ class InputAccessibilityService : AccessibilityService() {
         const val ACTION_DEBUG_INSERT = "com.shunp.vitmobile.DEBUG_INSERT"
         const val EXTRA_TEXT = "text"
         const val CLAUDE_PACKAGE = "com.anthropic.claude"
+        internal const val TEMP_PASTE_LABEL = "VIT_TEMP_PASTE"
         private const val TAG = "VIT_ACC"
+        @Volatile
+        private var pasteClipGen = 0L
+
+        internal fun createTempPasteClip(text: String): android.content.ClipData {
+            val clip = android.content.ClipData.newPlainText(TEMP_PASTE_LABEL, text)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                    putBoolean("com.samsung.android.content.clipboard.EXTRA_EXCLUDE_CLIPBOARD", true)
+                }
+            }
+            return clip
+        }
         // 最後にフォーカスされた入力欄の情報（fragment 間遷移で失われるのを補償）
         @Volatile
         var lastFocusedBounds: Rect? = null
@@ -1369,12 +1383,14 @@ class InputAccessibilityService : AccessibilityService() {
         return findFocusedInput() ?: node
     }
 
-    /** クリップボードに一時的に置いて ACTION_PASTE で貼る。終わったら元に戻す */
+    /** クリップボードに一時的に置いて ACTION_PASTE で貼る。終わったら元に戻すか完全消去する */
     private fun pasteViaClipboard(node: AccessibilityNodeInfo, text: String): Boolean {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        val backup = try { cm.primaryClip } catch (_: Exception) { null }
+        val rawBackup = try { cm.primaryClip } catch (_: Exception) { null }
+        val backup = if (rawBackup?.description?.label?.toString() == TEMP_PASTE_LABEL) null else rawBackup
+        val gen = ++pasteClipGen
         return try {
-            cm.setPrimaryClip(android.content.ClipData.newPlainText("VIT", text))
+            cm.setPrimaryClip(createTempPasteClip(text))
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             var ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             if (!ok) {
@@ -1383,8 +1399,15 @@ class InputAccessibilityService : AccessibilityService() {
             }
             Log.d(TAG, "clipboard paste ok=$ok")
             handler.postDelayed({
-                try { if (backup != null) cm.setPrimaryClip(backup) } catch (_: Exception) {}
-            }, 800)
+                if (gen != pasteClipGen) return@postDelayed
+                try {
+                    if (backup != null) {
+                        cm.setPrimaryClip(backup)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        cm.clearPrimaryClip()
+                    }
+                } catch (_: Exception) {}
+            }, 300)
             ok
         } catch (_: Exception) {
             false

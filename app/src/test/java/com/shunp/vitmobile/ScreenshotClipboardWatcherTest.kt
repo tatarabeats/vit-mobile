@@ -53,4 +53,9 @@ class ScreenshotClipboardWatcherTest {
             )
         )
     }
+
+    @Test
+    fun tempPasteLabelIsStableAndNonBlank() {
+        org.junit.Assert.assertEquals("VIT_TEMP_PASTE", InputAccessibilityService.TEMP_PASTE_LABEL)
+    }
 }
