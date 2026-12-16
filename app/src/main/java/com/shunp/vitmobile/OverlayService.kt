@@ -104,6 +104,7 @@ class OverlayService : Service() {
     private var isFeedback = false
     private var triggerMode = Prefs.TRIGGER_ZONE
     private var recorder: VoiceRecorder? = null
+    private var screenshotWatcher: ScreenshotClipboardWatcher? = null
     private var isRecording = false
         set(value) { field = value; isRecordingNow = value }
     private var isCollapsed = false
@@ -139,6 +140,7 @@ class OverlayService : Service() {
         updateClaudeSwipeOverlay()
         recorder = VoiceRecorder(this)
         recorder?.recoverPending()
+        screenshotWatcher = ScreenshotClipboardWatcher(this).also { it.start() }
         AccPause.resumeIfNeeded(this)
         // Check immediately, then hourly while resident. Handler does not wake a sleeping device.
         mainHandler.post(updateCheck)
@@ -1275,6 +1277,8 @@ class OverlayService : Service() {
         removeClaudeSwipeOverlay()
         mainHandler.removeCallbacksAndMessages(null)
         removeAllViews()
+        screenshotWatcher?.stop()
+        screenshotWatcher = null
         recorder?.release()
         isRecording = false
     }

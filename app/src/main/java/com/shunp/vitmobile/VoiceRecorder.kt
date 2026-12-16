@@ -66,7 +66,8 @@ class VoiceRecorder(private val ctx: Context) {
         )
         private val GROQ_MODEL_NAMES = GROQ_MODELS.map { it.first }
         private const val PC_STT_URL = "https://node.tail4ef692.ts.net/vit-stt"
-        private val pcSttClient: OkHttpClient by lazy {
+        internal const val PC_CLIP_URL = "https://node.tail4ef692.ts.net/vit-stt/clip"
+        internal val pcSttClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(2, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
