@@ -8,6 +8,10 @@ dump_on_err() {
   echo "=== E2E server events ==="
   curl -s "http://127.0.0.1:${PORT}/events" || true
   echo ""
+  echo "=== MediaStore images ==="
+  adb shell "content query --uri content://media/external/images/media --projection _id:_display_name:relative_path:_size:is_pending:date_added" || true
+  echo "=== VitMobile services ==="
+  adb shell "dumpsys activity services com.shunp.vitmobile | head -n 60" || true
   echo "=== VIT/VIT_ACC logcat ==="
   adb logcat -d -s VIT:D VIT_ACC:D | tail -n 80 || true
 }
@@ -68,17 +72,15 @@ insert_mediastore_image() {
   local name="$1"
   local rel_path="$2"
   local out id
-  out=$(adb shell "content insert --uri content://media/external/images/media --bind _display_name:s:${name} --bind mime_type:s:image/png --bind relative_path:s:${rel_path}" 2>&1) || true
+  out=$(adb shell "content insert --uri content://media/external/images/media --bind _display_name:s:${name} --bind mime_type:s:image/png --bind relative_path:s:${rel_path} --bind is_pending:i:1" 2>&1 | tr -d '\r') || true
   id=$(printf '%s\n' "$out" | sed -n 's|.*/\([0-9][0-9]*\).*|\1|p' | head -n 1)
-  if [ -z "$id" ]; then
-    id=$(adb shell "content query --uri content://media/external/images/media --projection _id --where \"_display_name='${name}'\"" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -n 1)
-  fi
   if [ -z "$id" ]; then
     echo "Failed to insert MediaStore row for $name (out=$out)" >&2
     return 1
   fi
-  adb shell "content write --uri content://media/external/images/media/${id} < /data/local/tmp/test_clip_shot.png"
+  adb shell "content write --uri content://media/external/images/media/${id} < /data/local/tmp/test_clip_shot.png" >&2
   adb shell "content update --uri content://media/external/images/media/${id} --bind is_pending:i:0" >/dev/null
+  adb shell "content query --uri content://media/external/images/media/${id} --projection _id:_size:is_pending:relative_path" >&2 || true
   echo "$id"
 }
 
