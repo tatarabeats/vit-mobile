@@ -27,6 +27,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant com.shunp.vitmobile android.permission.RECORD_AUDIO
 adb shell pm grant com.shunp.vitmobile android.permission.READ_MEDIA_IMAGES
 adb shell appops set com.shunp.vitmobile READ_MEDIA_IMAGES allow || true
+adb shell appops set com.shunp.vitmobile READ_EXTERNAL_STORAGE allow || true
 adb shell pm grant com.shunp.vitmobile android.permission.POST_NOTIFICATIONS || true
 adb shell appops set com.shunp.vitmobile SYSTEM_ALERT_WINDOW allow
 adb shell settings put secure enabled_accessibility_services com.shunp.vitmobile/com.shunp.vitmobile.InputAccessibilityService
@@ -74,24 +75,27 @@ adb push /tmp/test_clip_shot.png /data/local/tmp/test_clip_shot.png
 insert_mediastore_image() {
   local name="$1"
   local rel_path="$2"
-  local dir="/sdcard/${rel_path%/}"
+  local dir="/storage/emulated/0/${rel_path%/}"
   local dst="${dir}/${name}"
   adb shell "mkdir -p '${dir}' && cp /data/local/tmp/test_clip_shot.png '${dst}'"
   adb shell "content call --uri content://media --method scan_file --arg '${dst}'" >&2 || true
-  local id=""
-  for _ in $(seq 1 10); do
-    id=$(adb shell "content query --uri content://media/external/images/media --projection _id:_size:is_pending --where \"_display_name='${name}'\"" 2>/dev/null | tr -d '\r' | sed -n 's/.*_id=\([0-9][0-9]*\).*/\1/p' | head -n 1)
-    if [ -n "$id" ]; then
-      break
+  local id="" row=""
+  for _ in $(seq 1 20); do
+    row=$(adb shell "content query --uri content://media/external/images/media --projection _id:_size:is_pending:relative_path:date_added --where \"_display_name='${name}'\"" 2>/dev/null | tr -d '\r' | head -n 1)
+    if printf '%s\n' "$row" | grep -q "is_pending=0" && ! printf '%s\n' "$row" | grep -Eq "_size=(NULL|0)(,|$)"; then
+      id=$(printf '%s\n' "$row" | sed -n 's/.*_id=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+      if [ -n "$id" ]; then
+        break
+      fi
     fi
-    adb shell "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://${dst}'" >/dev/null 2>&1 || true
+    adb shell "content call --uri content://media --method scan_file --arg '${dst}'" >/dev/null 2>&1 || true
     sleep 0.5
   done
   if [ -z "$id" ]; then
-    echo "Failed to index MediaStore row for ${dst}" >&2
+    echo "Failed to index ready MediaStore row for ${dst} (last row: ${row})" >&2
     return 1
   fi
-  adb shell "content query --uri content://media/external/images/media/${id} --projection _id:_size:is_pending:relative_path:date_added" >&2 || true
+  echo "Indexed row: ${row}" >&2
   echo "$id"
 }
 
@@ -219,7 +223,7 @@ open_chrome_case "testA"
 adb logcat -c
 idA=$(insert_mediastore_image "Screenshot_20261218_150001.png" "DCIM/Screenshots/")
 echo "Inserted MediaStore id=$idA"
-for i in $(seq 1 20); do
+for i in $(seq 1 30); do
   adb logcat -d -s VIT:D | grep -q "screenshot -> clipboard ok=true id=${idA}" && break
   sleep 0.5
 done
@@ -283,7 +287,7 @@ open_chrome_case "testD"
 adb logcat -c
 idD=$(insert_mediastore_image "pc_20261218_150002.png" "Pictures/PhoneClip/")
 echo "Inserted PhoneClip MediaStore id=$idD"
-for i in $(seq 1 20); do
+for i in $(seq 1 30); do
   adb logcat -d -s VIT:D | grep -q "screenshot -> clipboard ok=true id=${idD}" && break
   sleep 0.5
 done

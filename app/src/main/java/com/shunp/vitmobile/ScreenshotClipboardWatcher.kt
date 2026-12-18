@@ -24,7 +24,7 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
     companion object {
         private const val DEBOUNCE_MS = 250L
         private const val PENDING_RETRY_MS = 600L
-        private const val MAX_RETRIES = 3
+        private const val MAX_RETRIES = 4
         private const val MAX_PC_UPLOAD_BYTES = 15 * 1024 * 1024
 
         internal fun isScreenshot(relativePath: String?, displayName: String?): Boolean {
@@ -102,6 +102,7 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
         }
         val obs = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
+                Log.d("VIT", "screenshot onChange uri=$uri")
                 scheduleCheck(retryCount = 0, delayMs = DEBOUNCE_MS)
             }
         }
@@ -174,6 +175,9 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
                 } else -1
 
                 val out = ArrayList<Candidate>(4)
+                if (c.count == 0) {
+                    Log.d("VIT", "screenshot query returned 0 rows")
+                }
                 var scanned = 0
                 while (c.moveToNext() && scanned < 8) {
                     scanned++
@@ -207,9 +211,17 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
 
     private fun checkLatestScreenshot(retryCount: Int) {
         if (!started) return
-        val top = queryTopScreenshots().firstOrNull() ?: return
+        val top = queryTopScreenshots().firstOrNull()
         val nowSec = System.currentTimeMillis() / 1000L
-        if (top.id <= lastCopiedId) return
+        if (top == null || top.id <= lastCopiedId) {
+            if (retryCount == 0) {
+                Log.d("VIT", "screenshot check pending/empty top=${top?.id} last=$lastCopiedId")
+            }
+            if (retryCount < MAX_RETRIES) {
+                scheduleCheck(retryCount = retryCount + 1, delayMs = PENDING_RETRY_MS)
+            }
+            return
+        }
 
         // 書き込み途中（IS_PENDING=1 or size=0）は少し待って再確認する
         if ((top.isPending != 0 || top.sizeBytes <= 0L) && (nowSec - top.dateAddedSec) <= 30L) {
