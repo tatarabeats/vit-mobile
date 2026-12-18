@@ -124,7 +124,7 @@ find_node_center() {
   local pattern="$1"
   local seq=$(( $(cat "$FIND_SEQ_FILE" 2>/dev/null || echo 0) + 1 ))
   printf '%s' "$seq" > "$FIND_SEQ_FILE"
-  adb shell am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es find_node "$pattern" --es seq "$seq" >/dev/null
+  adb shell "am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es find_node '${pattern}' --es seq '${seq}'" >/dev/null
   local line=""
   for _ in $(seq 1 15); do
     line=$(adb logcat -d -s VIT_ACC:D | tr -d '\r' | grep -E "debug-find seq=${seq} (hit|miss) " | tail -n 1 || true)
