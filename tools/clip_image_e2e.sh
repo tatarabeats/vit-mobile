@@ -12,6 +12,8 @@ dump_on_err() {
   adb shell "content query --uri content://media/external/images/media --projection _id:_display_name:relative_path:_size:is_pending:date_added" || true
   echo "=== VitMobile services ==="
   adb shell "dumpsys activity services com.shunp.vitmobile | head -n 60" || true
+  echo "=== VitMobile media perms ==="
+  adb shell "dumpsys package com.shunp.vitmobile | grep -E 'READ_MEDIA|READ_EXTERNAL'" || true
   echo "=== VIT/VIT_ACC logcat ==="
   adb logcat -d -s VIT:D VIT_ACC:D | tail -n 80 || true
 }
@@ -24,6 +26,7 @@ adb reverse "tcp:${PORT}" "tcp:${PORT}"
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant com.shunp.vitmobile android.permission.RECORD_AUDIO
 adb shell pm grant com.shunp.vitmobile android.permission.READ_MEDIA_IMAGES
+adb shell appops set com.shunp.vitmobile READ_MEDIA_IMAGES allow || true
 adb shell pm grant com.shunp.vitmobile android.permission.POST_NOTIFICATIONS || true
 adb shell appops set com.shunp.vitmobile SYSTEM_ALERT_WINDOW allow
 adb shell settings put secure enabled_accessibility_services com.shunp.vitmobile/com.shunp.vitmobile.InputAccessibilityService
@@ -71,16 +74,24 @@ adb push /tmp/test_clip_shot.png /data/local/tmp/test_clip_shot.png
 insert_mediastore_image() {
   local name="$1"
   local rel_path="$2"
-  local out id
-  out=$(adb shell "content insert --uri content://media/external/images/media --bind _display_name:s:${name} --bind mime_type:s:image/png --bind relative_path:s:${rel_path} --bind is_pending:i:1" 2>&1 | tr -d '\r') || true
-  id=$(printf '%s\n' "$out" | sed -n 's|.*/\([0-9][0-9]*\).*|\1|p' | head -n 1)
+  local dir="/sdcard/${rel_path%/}"
+  local dst="${dir}/${name}"
+  adb shell "mkdir -p '${dir}' && cp /data/local/tmp/test_clip_shot.png '${dst}'"
+  adb shell "content call --uri content://media --method scan_file --arg '${dst}'" >&2 || true
+  local id=""
+  for _ in $(seq 1 10); do
+    id=$(adb shell "content query --uri content://media/external/images/media --projection _id:_size:is_pending --where \"_display_name='${name}'\"" 2>/dev/null | tr -d '\r' | sed -n 's/.*_id=\([0-9][0-9]*\).*/\1/p' | head -n 1)
+    if [ -n "$id" ]; then
+      break
+    fi
+    adb shell "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://${dst}'" >/dev/null 2>&1 || true
+    sleep 0.5
+  done
   if [ -z "$id" ]; then
-    echo "Failed to insert MediaStore row for $name (out=$out)" >&2
+    echo "Failed to index MediaStore row for ${dst}" >&2
     return 1
   fi
-  adb shell "content write --uri content://media/external/images/media/${id} < /data/local/tmp/test_clip_shot.png" >&2
-  adb shell "content update --uri content://media/external/images/media/${id} --bind is_pending:i:0" >/dev/null
-  adb shell "content query --uri content://media/external/images/media/${id} --projection _id:_size:is_pending:relative_path" >&2 || true
+  adb shell "content query --uri content://media/external/images/media/${id} --projection _id:_size:is_pending:relative_path:date_added" >&2 || true
   echo "$id"
 }
 

@@ -215,10 +215,13 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
         if ((top.isPending != 0 || top.sizeBytes <= 0L) && (nowSec - top.dateAddedSec) <= 30L) {
             if (retryCount < MAX_RETRIES) {
                 scheduleCheck(retryCount = retryCount + 1, delayMs = PENDING_RETRY_MS)
+            } else {
+                Log.d("VIT", "screenshot pending timeout id=${top.id} pending=${top.isPending} size=${top.sizeBytes}")
             }
             return
         }
         if (!shouldAcceptCandidate(top.id, lastCopiedId, top.isPending, top.sizeBytes, top.dateAddedSec, nowSec)) {
+            Log.d("VIT", "screenshot rejected id=${top.id} pending=${top.isPending} size=${top.sizeBytes} dt=${nowSec - top.dateAddedSec}")
             lastCopiedId = top.id
             return
         }
