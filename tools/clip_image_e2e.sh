@@ -26,6 +26,7 @@ adb reverse "tcp:${PORT}" "tcp:${PORT}"
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell pm grant com.shunp.vitmobile android.permission.RECORD_AUDIO
 adb shell pm grant com.shunp.vitmobile android.permission.READ_MEDIA_IMAGES
+adb shell pm grant com.shunp.vitmobile android.permission.READ_EXTERNAL_STORAGE || true
 adb shell appops set com.shunp.vitmobile READ_MEDIA_IMAGES allow || true
 adb shell appops set com.shunp.vitmobile READ_EXTERNAL_STORAGE allow || true
 adb shell pm grant com.shunp.vitmobile android.permission.POST_NOTIFICATIONS || true
