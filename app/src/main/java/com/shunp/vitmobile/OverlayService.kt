@@ -140,6 +140,9 @@ class OverlayService : Service() {
         updateClaudeSwipeOverlay()
         recorder = VoiceRecorder(this)
         recorder?.recoverPending()
+        Prefs.getGroqKey(this)?.takeIf { it.isNotBlank() }?.let { key ->
+            PcSttNetwork.prewarmAsync(VoiceRecorder.PC_STT_URL, VoiceRecorder.pcSttToken(key))
+        }
         screenshotWatcher = ScreenshotClipboardWatcher(this).also { it.start() }
         AccPause.resumeIfNeeded(this)
         // Check immediately, then hourly while resident. Handler does not wake a sleeping device.

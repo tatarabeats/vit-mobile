@@ -65,15 +65,9 @@ class VoiceRecorder(private val ctx: Context) {
             "openai/gpt-oss-20b" to "low"
         )
         private val GROQ_MODEL_NAMES = GROQ_MODELS.map { it.first }
-        private const val PC_STT_URL = "https://node.tail4ef692.ts.net/vit-stt"
+        internal const val PC_STT_URL = "https://node.tail4ef692.ts.net/vit-stt"
         internal const val PC_CLIP_URL = "https://node.tail4ef692.ts.net/vit-stt/clip"
-        internal val pcSttClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .connectTimeout(2, TimeUnit.SECONDS)
-                .readTimeout(15, TimeUnit.SECONDS)
-                .writeTimeout(10, TimeUnit.SECONDS)
-                .build()
-        }
+        internal val pcSttClient: OkHttpClient get() = PcSttNetwork.client
         @Volatile
         private var pcSttDownUntilMs = 0L
 
@@ -730,14 +724,11 @@ class VoiceRecorder(private val ctx: Context) {
         scope.launch {
             if (System.currentTimeMillis() >= pcSttDownUntilMs) {
                 try {
-                    val pcReq = Request.Builder()
-                        .url(PC_STT_URL)
-                        .header("Authorization", "Bearer ${pcSttToken(key)}")
-                        .header("User-Agent", "VitMobile/0.1")
-                        .build()
-                    pcSttClient.newCall(pcReq).execute().use { it.body?.close() }
+                    PcSttNetwork.prewarm(PC_STT_URL, pcSttToken(key))
                 } catch (_: Exception) {}
             }
+        }
+        scope.launch {
             try {
                 val req = Request.Builder()
                     .url("https://api.groq.com/openai/v1/models")
@@ -1394,6 +1385,10 @@ class VoiceRecorder(private val ctx: Context) {
         if (now < pcSttDownUntilMs) return null
         val tok = pcSttToken(key)
         if (tok.isBlank()) return null
+        if (PcSttNetwork.dns.lastGoodIp == null) {
+            PcSttNetwork.ensureBestIpBlocking(PC_STT_URL, tok, 2800L)
+        }
+        val t0 = System.currentTimeMillis()
         val mediaType = (if (file.name.endsWith(".wav", ignoreCase = true)) "audio/wav" else "audio/mp4").toMediaType()
         val promptB64 = if (prompt.isBlank()) "" else
             android.util.Base64.encodeToString(prompt.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
@@ -1416,7 +1411,10 @@ class VoiceRecorder(private val ctx: Context) {
                 } else {
                     val bodyStr = resp.body?.string() ?: "{}"
                     val json = JSONObject(bodyStr)
-                    if (json.has("text")) json else null
+                    if (json.has("text")) {
+                        android.util.Log.d("VIT", "pc-stt ok ${System.currentTimeMillis() - t0}ms ip=${PcSttNetwork.dns.lastGoodIp}")
+                        json
+                    } else null
                 }
             }
         } catch (e: Exception) {
