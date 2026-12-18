@@ -145,7 +145,9 @@ object PcSttNetwork {
                 probeExecutor.execute {
                     try {
                         val c = probeBaseClient.newBuilder()
-                            .dns(Dns { listOf(addr) })
+                            .dns(object : Dns {
+                                override fun lookup(hostname: String): List<InetAddress> = listOf(addr)
+                            })
                             .build()
                         val reqBuilder = Request.Builder()
                             .url(url)
