@@ -23,10 +23,8 @@ adb shell am set-debug-app --persistent com.android.chrome
 adb shell pm grant com.android.chrome android.permission.POST_NOTIFICATIONS || true
 
 # Seed dummy Groq key so MainActivity starts OverlayService (which runs ScreenshotClipboardWatcher)
-adb shell "run-as com.shunp.vitmobile sh -c 'mkdir -p shared_prefs && cat > shared_prefs/vit_prefs.xml <<\"EOF\"
-<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\" ?>
-<map><string name=\"groq_api_key\">dummy_e2e_key</string></map>
-EOF'"
+printf '<?xml version="1.0" encoding="utf-8" standalone="yes" ?>\n<map><string name="groq_api_key">dummy_e2e_key</string></map>\n' | \
+  adb shell "run-as com.shunp.vitmobile sh -c 'mkdir -p shared_prefs && cat > shared_prefs/vit_prefs.xml'"
 
 adb logcat -c
 adb shell am start -W -n com.shunp.vitmobile/.MainActivity
