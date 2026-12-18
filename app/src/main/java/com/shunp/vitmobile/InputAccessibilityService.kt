@@ -1808,8 +1808,26 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private data class Spot(val key: String, val enabled: Boolean)
 
+    private data class SendHit(val key: String, val rect: Rect?, val isBrowser: Boolean)
+
+    private enum class RetapOutcome { RETAPPED, WAIT_COOLDOWN, ABORT_AVOID_CANCEL }
+
+    private data class RetapResult(
+        val outcome: RetapOutcome,
+        val tappedRect: Rect? = null,
+        val tappedAtMs: Long = 0L
+    )
+
     private fun spotKey(n: AccessibilityNodeInfo): String =
         "${n.viewIdResourceName}|${n.contentDescription}|${n.className}"
+
+    private fun nodeLabel(n: AccessibilityNodeInfo): String = buildString {
+        append(n.contentDescription?.toString() ?: "")
+        append(" ")
+        append(n.text?.toString() ?: "")
+        append(" ")
+        append(n.viewIdResourceName?.substringAfterLast('/') ?: "")
+    }
 
     private fun snapshotClickables(root: AccessibilityNodeInfo?): List<Spot> {
         if (root == null) return emptyList()
@@ -1865,10 +1883,14 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val probe = inserted.trim().take(12)
         val session = ++autoEnterSession
-        // 1回目を早める（押せなければ 140ms 以降で押し直す）
+        // 1回目を早める（押せなければ 140ms 以降で安全条件を満たす時のみ押し直す）
         val delays = listOf(45L, 140L, 300L, 650L, 1200L, 2000L, 3000L)
         var acted = false
         var pressedKey: String? = null
+        var lastTapAtMs = 0L
+        var lastTapRect: Rect? = null
+        var retapCount = 0
+        var actedIsBrowser = false
         for ((i, d) in delays.withIndex()) {
             handler.postDelayed({
                 if (session != autoEnterSession) return@postDelayed
@@ -1890,14 +1912,50 @@ class InputAccessibilityService : AccessibilityService() {
                     return@postDelayed
                 }
                 if (acted) {
-                    // 一度押しても文字が残っている＝クリックを受け付けたふりのアプリ。
-                    // 同じボタンだけを指と同じタップで押し直す。別のボタン（送信後に出る「停止」等）は選ばない
-                    val key = pressedKey ?: return@postDelayed
-                    retapSame(key, i)
+                    val root = findAppRoot()
+                    val inputBox = resolveInputBox(root, node)
+                    if (hasNearbyStopOrCancelButton(root, inputBox)) {
+                        diag("attempt=$i sent (stop/cancel button appeared) pkg=$pkg")
+                        autoEnterSession++
+                        return@postDelayed
+                    }
+                    // 一度押しても文字が残っている＝クリック反映待ち、またはキーボード変動による空振り。
+                    // ブラウザーで同座標なら送信直後の「キャンセル」誤タップを防ぐため即終了する
+                    val key = pressedKey ?: run {
+                        autoEnterSession++
+                        return@postDelayed
+                    }
+                    val retap = retapSame(
+                        key = key,
+                        attempt = i,
+                        isBrowser = actedIsBrowser,
+                        lastTapAtMs = lastTapAtMs,
+                        lastTapRect = lastTapRect,
+                        retapCount = retapCount,
+                        root = root
+                    )
+                    when (retap.outcome) {
+                        RetapOutcome.RETAPPED -> {
+                            retapCount++
+                            lastTapAtMs = retap.tappedAtMs
+                            lastTapRect = retap.tappedRect
+                        }
+                        RetapOutcome.WAIT_COOLDOWN -> Unit
+                        RetapOutcome.ABORT_AVOID_CANCEL -> {
+                            autoEnterSession++
+                            return@postDelayed
+                        }
+                    }
                     return@postDelayed
                 }
-                val key = trySend(node, before, i, last = i == delays.lastIndex - 1)
-                if (key != null) { acted = true; pressedKey = key.ifEmpty { null } }
+                val hit = trySend(node, before, i, last = i == delays.lastIndex - 1)
+                if (hit != null) {
+                    acted = true
+                    pressedKey = hit.key.ifEmpty { null }
+                    lastTapAtMs = android.os.SystemClock.uptimeMillis()
+                    lastTapRect = hit.rect?.let { Rect(it) }
+                    actedIsBrowser = hit.isBrowser
+                }
             }, d)
         }
     }
@@ -1911,13 +1969,76 @@ class InputAccessibilityService : AccessibilityService() {
         return n.text?.toString()?.contains(probe) == true
     }
 
-    /** 押したボタンと同じ名前のボタンを探してタップし直す */
-    private fun retapSame(key: String, attempt: Int) {
-        val root = findAppRoot() ?: return
+    private fun resolveInputBox(root: AccessibilityNodeInfo?, fallback: AccessibilityNodeInfo): SendButtonMatcher.Box? {
+        val ir = Rect()
+        try {
+            val focus = findFocusedInput()?.takeIf { !GeminiHost.isBrowserAddressBar(it) } ?: refreshed(fallback)
+            focus.getBoundsInScreen(ir)
+        } catch (_: Exception) {}
+        if (ir.isEmpty && root != null) {
+            try { bottomInput(root)?.getBoundsInScreen(ir) } catch (_: Exception) {}
+        }
+        return if (ir.width() > 0 && ir.height() > 0) {
+            SendButtonMatcher.Box(ir.left, ir.top, ir.right, ir.bottom)
+        } else null
+    }
+
+    /** 入力欄の近傍に「キャンセル / 停止」ボタンが出ているか（送信成功・生成中の判定） */
+    private fun hasNearbyStopOrCancelButton(
+        root: AccessibilityNodeInfo?,
+        inputBounds: SendButtonMatcher.Box?
+    ): Boolean {
+        if (root == null) return false
+        val density = resources.displayMetrics.density
+        val screenH = resources.displayMetrics.heightPixels
+        val topBand = (density * 48f).toInt()
+        val bottomBand = (density * 140f).toInt()
+        val hasInput = inputBounds != null && !inputBounds.isEmpty
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        try {
+            while (stack.isNotEmpty() && seen < 1500) {
+                val n = stack.removeLast()
+                seen++
+                if (n.isVisibleToUser && n.isEnabled && !n.isEditable &&
+                    (n.isClickable || SendButtonMatcher.isStopOrCancelLabel(nodeLabel(n)))
+                ) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        val inBand = if (hasInput) {
+                            val ib = inputBounds!!
+                            r.centerY() in (ib.top - topBand)..(ib.bottom + bottomBand)
+                        } else {
+                            r.centerY() > screenH / 2
+                        }
+                        if (inBand && hasSubtreeLabelMatch(n, 0, SendButtonMatcher::isStopOrCancelLabel)) {
+                            return true
+                        }
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
+            }
+        } catch (_: Exception) {}
+        return false
+    }
+
+    /** 押したボタンと同じ名前のボタンを探して安全条件を満たす時だけタップし直す */
+    private fun retapSame(
+        key: String,
+        attempt: Int,
+        isBrowser: Boolean,
+        lastTapAtMs: Long,
+        lastTapRect: Rect?,
+        retapCount: Int,
+        root: AccessibilityNodeInfo?
+    ): RetapResult {
+        if (root == null) return RetapResult(RetapOutcome.WAIT_COOLDOWN)
         var hit: AccessibilityNodeInfo? = null
         fun walk(n: AccessibilityNodeInfo?) {
             if (n == null || hit != null) return
-            if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key && !hasBadLabel(n)) {
+            if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key) {
                 val rr = Rect()
                 n.getBoundsInScreen(rr)
                 if (rr.width() > 0 && rr.height() > 0) {
@@ -1931,41 +2052,98 @@ class InputAccessibilityService : AccessibilityService() {
         val b = hit
         if (b == null) {
             diag("attempt=$attempt retap: same button gone")
-            return
+            return RetapResult(RetapOutcome.WAIT_COOLDOWN)
         }
         val r = Rect()
         b.getBoundsInScreen(r)
+        val hasBad = hasBadLabel(b)
+        if (hasBad) {
+            diag("attempt=$attempt retap skip (bad/cancel label) rect=$r")
+            return RetapResult(RetapOutcome.ABORT_AVOID_CANCEL)
+        }
+        val hasSendLbl = hasSubtreeLabelMatch(b, 0, SendButtonMatcher::isSendLabel)
+        val density = resources.displayMetrics.density
+        val nowMs = android.os.SystemClock.uptimeMillis()
+        val elapsed = nowMs - lastTapAtMs
+        val prevBox = lastTapRect?.let { SendButtonMatcher.Box(it.left, it.top, it.right, it.bottom) }
+        val curBox = SendButtonMatcher.Box(r.left, r.top, r.right, r.bottom)
+
+        if (isBrowser) {
+            if (retapCount >= SendButtonMatcher.MAX_BROWSER_RETAPS) {
+                diag("attempt=$attempt retap skip (max retaps) rect=$r")
+                return RetapResult(RetapOutcome.ABORT_AVOID_CANCEL)
+            }
+            if (!hasSendLbl) {
+                diag("attempt=$attempt retap skip (no send label) rect=$r")
+                return RetapResult(RetapOutcome.ABORT_AVOID_CANCEL)
+            }
+            val movedPx = if (prevBox != null && !prevBox.isEmpty) {
+                kotlin.math.abs(curBox.centerY() - prevBox.centerY()) +
+                    kotlin.math.abs(curBox.centerX() - prevBox.centerX())
+            } else 0
+            if (movedPx < (density * 40f).toInt()) {
+                diag("attempt=$attempt retap skip (same pos browser, avoid cancel) rect=$r")
+                return RetapResult(RetapOutcome.ABORT_AVOID_CANCEL)
+            }
+        }
+
+        val allow = SendButtonMatcher.shouldAllowRetap(
+            isBrowser = isBrowser,
+            prevButtonBounds = prevBox,
+            currentButtonBounds = curBox,
+            currentButtonHasSendLabel = hasSendLbl,
+            currentButtonHasBadLabel = false,
+            hasNearbyStopOrCancelButton = false,
+            elapsedSinceTapMs = elapsed,
+            retapCount = retapCount,
+            density = density
+        )
+        if (!allow) {
+            diag("attempt=$attempt retap wait cooldown elapsed=${elapsed}ms rect=$r")
+            return RetapResult(RetapOutcome.WAIT_COOLDOWN)
+        }
+
         val ime = imeTop()
         if (ime > 0 && r.centerY() >= ime) {
             diag("attempt=$attempt retap skip behind ime rect=$r ime=$ime")
-            return
+            return RetapResult(RetapOutcome.WAIT_COOLDOWN)
         }
         val ok = tapAt(r.exactCenterX(), r.exactCenterY())
         diag("attempt=$attempt retap same button tap=$ok rect=$r")
+        return if (ok) {
+            RetapResult(RetapOutcome.RETAPPED, tappedRect = Rect(r), tappedAtMs = nowMs)
+        } else {
+            RetapResult(RetapOutcome.WAIT_COOLDOWN)
+        }
     }
 
-    /** 本人か子孫（3段まで）に「停止」「音声」「Google Account」などの誤爆語があるか */
-    private fun hasBadLabel(n: AccessibilityNodeInfo, depth: Int = 0): Boolean {
-        val label = ((n.contentDescription?.toString() ?: "") + " " + (n.text?.toString() ?: "") + " " +
-            (n.viewIdResourceName?.substringAfterLast('/') ?: ""))
-        if (SendButtonMatcher.isBadLabel(label)) return true
+    private fun hasSubtreeLabelMatch(
+        n: AccessibilityNodeInfo,
+        depth: Int = 0,
+        predicate: (String) -> Boolean
+    ): Boolean {
+        if (predicate(nodeLabel(n))) return true
         if (depth >= 3) return false
         for (i in 0 until n.childCount) {
             val c = n.getChild(i) ?: continue
-            if (hasBadLabel(c, depth + 1)) return true
+            if (hasSubtreeLabelMatch(c, depth + 1, predicate)) return true
         }
         return false
     }
 
+    /** 本人か子孫（3段まで）に「停止」「キャンセル」「音声」「Google Account」などの誤爆語があるか */
+    private fun hasBadLabel(n: AccessibilityNodeInfo, depth: Int = 0): Boolean =
+        hasSubtreeLabelMatch(n, depth, SendButtonMatcher::isBadLabel)
+
     /**
-     * 送信を1回試す。押したらそのボタンの名前（IME_ENTER の時は空文字）、押さなかったら null
+     * 送信を1回試す。押したらボタン情報（IME_ENTER の時は key=""）、押さなかったら null
      */
     private fun trySend(
         fallback: AccessibilityNodeInfo,
         before: List<Spot>,
         attempt: Int,
         last: Boolean
-    ): String? {
+    ): SendHit? {
         val root = findAppRoot()
         var focus = findFocusedInput()?.takeIf { !GeminiHost.isBrowserAddressBar(it) } ?: refreshed(fallback)
         val fr = Rect()
@@ -1973,6 +2151,8 @@ class InputAccessibilityService : AccessibilityService() {
         if ((fr.isEmpty || GeminiHost.isBrowserAddressBar(focus)) && root != null) {
             bottomInput(root)?.let { focus = it }
         }
+        val isBrowser = focus.packageName?.toString() in GeminiHost.BROWSERS ||
+            root?.packageName?.toString() in GeminiHost.BROWSERS
 
         // IME の実行キー（ACTION_IME_ENTER）は true を返すのに実際には送信されない
         // アプリがある（Claude で確認・2026-08-14）。当てにせず、送信ボタンを押しに行く。
@@ -1989,7 +2169,7 @@ class InputAccessibilityService : AccessibilityService() {
                         )
                     ) {
                         diag("attempt=$attempt fallback ime_enter")
-                        return ""
+                        return SendHit("", null, isBrowser)
                     }
                 } catch (_: Exception) {}
             }
@@ -1997,8 +2177,6 @@ class InputAccessibilityService : AccessibilityService() {
         }
         val r = Rect()
         btn.getBoundsInScreen(r)
-        val isBrowser = focus.packageName?.toString() in GeminiHost.BROWSERS ||
-            root?.packageName?.toString() in GeminiHost.BROWSERS
         if (isBrowser) {
             val ime = imeTop()
             if (ime > 0 && r.centerY() >= ime) {
@@ -2008,21 +2186,21 @@ class InputAccessibilityService : AccessibilityService() {
             // ブラウザー内 Web ボタンは ACTION_CLICK を無視することが多いため、先に実タップを試す
             if (tapAt(r.exactCenterX(), r.exactCenterY())) {
                 diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
-                return spotKey(btn)
+                return SendHit(spotKey(btn), Rect(r), true)
             }
         }
 
         // 2) ノードのクリック
         if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             diag("attempt=$attempt node click ok rect=$r desc=${btn.contentDescription}")
-            return spotKey(btn)
+            return SendHit(spotKey(btn), Rect(r), isBrowser)
         }
 
         // 3) 実際に指で触るのと同じタップ。
         //    Compose 製アプリは ACTION_CLICK を無視することがあるので、こちらが最後の手段
         val ok = tapAt(r.exactCenterX(), r.exactCenterY())
         diag("attempt=$attempt gesture tap=$ok rect=$r enabled=${btn.isEnabled}")
-        return if (ok) spotKey(btn) else null
+        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser) else null
     }
 
     private fun tapAt(x: Float, y: Float): Boolean {
@@ -2116,18 +2294,11 @@ class InputAccessibilityService : AccessibilityService() {
             val idx = nodes.size
             nodeIndex[n] = idx
             nodes.add(n)
-            val label = buildString {
-                append(n.contentDescription?.toString() ?: "")
-                append(" ")
-                append(n.text?.toString() ?: "")
-                append(" ")
-                append(n.viewIdResourceName?.substringAfterLast('/') ?: "")
-            }
             candidates.add(
                 SendButtonMatcher.SendCandidate(
                     key = spotKey(n),
                     bounds = SendButtonMatcher.Box(r.left, r.top, r.right, r.bottom),
-                    hasSendLabel = SendButtonMatcher.isSendLabel(label),
+                    hasSendLabel = SendButtonMatcher.isSendLabel(nodeLabel(n)),
                     hasBadLabel = hasBadLabel(n),
                     enabled = n.isEnabled,
                     visible = n.isVisibleToUser,
@@ -2151,14 +2322,7 @@ class InputAccessibilityService : AccessibilityService() {
                 addClickable(n, r)
             }
             if (!n.isEditable && n.isVisibleToUser) {
-                val label = buildString {
-                    append(n.contentDescription?.toString() ?: "")
-                    append(" ")
-                    append(n.text?.toString() ?: "")
-                    append(" ")
-                    append(n.viewIdResourceName?.substringAfterLast('/') ?: "")
-                }
-                if (SendButtonMatcher.isSendLabel(label)) {
+                if (SendButtonMatcher.isSendLabel(nodeLabel(n))) {
                     val t = clickableSelfOrParent(n)
                     if (t != null && !t.isEditable && t.isVisibleToUser && !hasBadLabel(t)) {
                         val tr = Rect()

@@ -3,6 +3,7 @@ package com.shunp.vitmobile
 import com.shunp.vitmobile.SendButtonMatcher.Box
 import com.shunp.vitmobile.SendButtonMatcher.SendCandidate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -98,5 +99,166 @@ class SendButtonMatcherTest {
         ).forEach {
             assertTrue("expected bad label: $it", SendButtonMatcher.isBadLabel(it))
         }
+    }
+
+    @Test
+    fun badLabelsCoverCancelAndStopVariants() {
+        listOf(
+            "Cancel",
+            "Cancel generation",
+            "キャンセル",
+            "中断",
+            "中止",
+            "abort",
+            "interrupt",
+            "生成を停止",
+            "Stop generating",
+            "停止する"
+        ).forEach {
+            assertTrue("expected bad label: $it", SendButtonMatcher.isBadLabel(it))
+            assertTrue("expected stop/cancel label: $it", SendButtonMatcher.isStopOrCancelLabel(it))
+            assertFalse("must not be send label: $it", SendButtonMatcher.isSendLabel(it))
+        }
+    }
+
+    @Test
+    fun browserNeverRetapsSameCoordinatesToPreventCancelMisclick() {
+        // 18:47:05 実機再現: Rect(927, 1137 - 1011, 1221) を 95ms 後や 1500ms 後に同座標タップすると Cancel を誤爆する
+        val sameRect = Box(927, 1137, 1011, 1221)
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = true,
+                prevButtonBounds = sameRect,
+                currentButtonBounds = sameRect,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 95L,
+                retapCount = 0,
+                density = density
+            )
+        )
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = true,
+                prevButtonBounds = sameRect,
+                currentButtonBounds = Box(929, 1140, 1013, 1224),
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 1500L,
+                retapCount = 0,
+                density = density
+            )
+        )
+    }
+
+    @Test
+    fun browserAllowsSingleRetapOnlyWhenButtonMovedAfterKeyboardAppeared() {
+        // 17:59:25 実機再現: 初回タップ時 y=2130..2214 からキーボード退避後 y=1137..1221 へ大きく移動した場合のみ 1 回許容
+        val beforeImeHide = Box(927, 2130, 1011, 2214)
+        val afterImeHide = Box(927, 1137, 1011, 1221)
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = true,
+                prevButtonBounds = beforeImeHide,
+                currentButtonBounds = afterImeHide,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 100L,
+                retapCount = 0,
+                density = density
+            )
+        )
+        assertTrue(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = true,
+                prevButtonBounds = beforeImeHide,
+                currentButtonBounds = afterImeHide,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 450L,
+                retapCount = 0,
+                density = density
+            )
+        )
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = true,
+                prevButtonBounds = beforeImeHide,
+                currentButtonBounds = afterImeHide,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 900L,
+                retapCount = 1,
+                density = density
+            )
+        )
+    }
+
+    @Test
+    fun neverRetapsWhenStopOrCancelButtonIsNearby() {
+        val before = Box(927, 2130, 1011, 2214)
+        val after = Box(927, 1137, 1011, 1221)
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = true,
+                prevButtonBounds = before,
+                currentButtonBounds = after,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = true,
+                elapsedSinceTapMs = 700L,
+                retapCount = 0,
+                density = density
+            )
+        )
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = false,
+                prevButtonBounds = before,
+                currentButtonBounds = before,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = true,
+                elapsedSinceTapMs = 700L,
+                retapCount = 0,
+                density = density
+            )
+        )
+    }
+
+    @Test
+    fun nativeAppRespectsCooldownBeforeRetap() {
+        val sameRect = Box(870, 1800, 978, 1890)
+        assertFalse(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = false,
+                prevButtonBounds = sameRect,
+                currentButtonBounds = sameRect,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 150L,
+                retapCount = 0,
+                density = density
+            )
+        )
+        assertTrue(
+            SendButtonMatcher.shouldAllowRetap(
+                isBrowser = false,
+                prevButtonBounds = sameRect,
+                currentButtonBounds = sameRect,
+                currentButtonHasSendLabel = true,
+                currentButtonHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                elapsedSinceTapMs = 350L,
+                retapCount = 0,
+                density = density
+            )
+        )
     }
 }

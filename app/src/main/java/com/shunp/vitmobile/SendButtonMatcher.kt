@@ -23,10 +23,22 @@ object SendButtonMatcher {
         val editable: Boolean
     )
 
+    const val BROWSER_MOVED_RETAP_COOLDOWN_MS = 450L
+    const val APP_RETAP_COOLDOWN_MS = 350L
+    const val MAX_BROWSER_RETAPS = 1
+
     val SEND_WORDS = listOf("送信", "送る", "send", "submit", "post", "reply")
 
+    val STOP_OR_CANCEL_WORDS = listOf(
+        "cancel", "キャンセル", "中断", "中止", "abort", "interrupt",
+        "生成を停止", "stop generating", "停止する", "stop", "停止"
+    )
+
     val NOT_SEND_WORDS = listOf(
-        "voice", "mic", "音声", "マイク", "dictat", "stop", "停止", "attach", "添付", "feedback",
+        "voice", "mic", "音声", "マイク", "dictat", "stop", "停止",
+        "cancel", "キャンセル", "中断", "中止", "abort", "interrupt",
+        "生成を停止", "stop generating", "停止する",
+        "attach", "添付", "feedback",
         "消去", "クリア", "clear", "url", "編集", "edit", "コピー", "copy",
         "アップロード", "upload", "画像", "image", "カメラ", "camera", "ファイル", "file",
         "メニュー", "menu", "新しいタブ", "new tab", "閉じる", "close", "履歴", "history",
@@ -44,9 +56,49 @@ object SendButtonMatcher {
         return SEND_WORDS.any { norm.contains(it) }
     }
 
+    fun isStopOrCancelLabel(label: String): Boolean {
+        val norm = label.trim().lowercase()
+        if (norm.isEmpty() || norm.length > 40) return false
+        return STOP_OR_CANCEL_WORDS.any { norm.contains(it) }
+    }
+
     fun isBadLabel(label: String): Boolean {
         val norm = label.lowercase()
         return NOT_SEND_WORDS.any { norm.contains(it) }
+    }
+
+    /**
+     * 初回タップ後にまだ文字が残っているとき、同じボタンを再タップしてよいか判定する。
+     * ブラウザー（WebUI）では送信直後に同一座標のボタンが「キャンセル / 停止」へ切り替わるため、
+     * 座標がほぼ同じ位置なら再タップを物理的に禁止する。
+     */
+    fun shouldAllowRetap(
+        isBrowser: Boolean,
+        prevButtonBounds: Box?,
+        currentButtonBounds: Box?,
+        currentButtonHasSendLabel: Boolean,
+        currentButtonHasBadLabel: Boolean,
+        hasNearbyStopOrCancelButton: Boolean,
+        elapsedSinceTapMs: Long,
+        retapCount: Int,
+        density: Float
+    ): Boolean {
+        if (currentButtonHasBadLabel || hasNearbyStopOrCancelButton) return false
+        if (isBrowser) {
+            if (retapCount >= MAX_BROWSER_RETAPS) return false
+            if (!currentButtonHasSendLabel) return false
+            if (prevButtonBounds == null || prevButtonBounds.isEmpty ||
+                currentButtonBounds == null || currentButtonBounds.isEmpty
+            ) {
+                return false
+            }
+            val movedPx = kotlin.math.abs(currentButtonBounds.centerY() - prevButtonBounds.centerY()) +
+                kotlin.math.abs(currentButtonBounds.centerX() - prevButtonBounds.centerX())
+            val minMovePx = (density * 40f).toInt()
+            if (movedPx < minMovePx) return false
+            return elapsedSinceTapMs >= BROWSER_MOVED_RETAP_COOLDOWN_MS
+        }
+        return elapsedSinceTapMs >= APP_RETAP_COOLDOWN_MS
     }
 
     fun pick(
