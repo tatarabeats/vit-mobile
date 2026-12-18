@@ -109,7 +109,7 @@ object PcSttNetwork {
                     }
 
                     override fun connectionAcquired(call: Call, connection: Connection) {
-                        connection.route().socketAddress().address?.hostAddress?.let { dns.markGood(it) }
+                        connection.route().socketAddress.address?.hostAddress?.let { dns.markGood(it) }
                     }
                 }
             }
@@ -145,7 +145,7 @@ object PcSttNetwork {
                 probeExecutor.execute {
                     try {
                         val c = probeBaseClient.newBuilder()
-                            .dns { listOf(addr) }
+                            .dns(Dns { listOf(addr) })
                             .build()
                         val reqBuilder = Request.Builder()
                             .url(url)
