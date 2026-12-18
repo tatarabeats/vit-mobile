@@ -34,6 +34,26 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
                 name.startsWith("Screenshot", ignoreCase = true)
         }
 
+        internal fun isPhoneClipImage(relativePath: String?, displayName: String?): Boolean {
+            val rel = relativePath ?: ""
+            val name = displayName ?: ""
+            return rel.contains("PhoneClip", ignoreCase = true) ||
+                name.startsWith("pc_", ignoreCase = true)
+        }
+
+        internal fun isManagedImage(relativePath: String?, displayName: String?): Boolean =
+            isScreenshot(relativePath, displayName) || isPhoneClipImage(relativePath, displayName)
+
+        internal fun extensionForMime(mimeType: String?, displayName: String?): String {
+            val m = mimeType?.lowercase().orEmpty()
+            val n = displayName?.lowercase().orEmpty()
+            return when {
+                m.contains("png") || n.endsWith(".png") -> "png"
+                m.contains("webp") || n.endsWith(".webp") -> "webp"
+                else -> "jpg"
+            }
+        }
+
         internal fun shouldAcceptCandidate(
             id: Long,
             lastCopiedId: Long,
@@ -55,7 +75,8 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
         val mimeType: String,
         val isPending: Int,
         val sizeBytes: Long,
-        val dateAddedSec: Long
+        val dateAddedSec: Long,
+        val fromPc: Boolean
     )
 
     private var thread: HandlerThread? = null
@@ -158,7 +179,7 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
                     scanned++
                     val name = if (idxName >= 0) c.getString(idxName) ?: "" else ""
                     val path = if (idxPath >= 0) c.getString(idxPath) ?: "" else ""
-                    if (!isScreenshot(path, name)) continue
+                    if (!isManagedImage(path, name)) continue
                     out.add(
                         Candidate(
                             id = if (idxId >= 0) c.getLong(idxId) else -1L,
@@ -167,7 +188,8 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
                             mimeType = if (idxMime >= 0) c.getString(idxMime) ?: "image/jpeg" else "image/jpeg",
                             isPending = if (idxPend >= 0) c.getInt(idxPend) else 0,
                             sizeBytes = if (idxSize >= 0) c.getLong(idxSize) else 0L,
-                            dateAddedSec = if (idxDate >= 0) c.getLong(idxDate) else 0L
+                            dateAddedSec = if (idxDate >= 0) c.getLong(idxDate) else 0L,
+                            fromPc = isPhoneClipImage(path, name)
                         )
                     )
                     if (out.size >= 3) break
@@ -203,18 +225,60 @@ class ScreenshotClipboardWatcher(private val ctx: Context) {
 
         lastCopiedId = top.id
         val contentUri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, top.id)
+        val fpPair = copyToFileProviderUri(contentUri, top.id, top.mimeType, top.displayName, top.fromPc)
+        val clipUri = fpPair?.first ?: contentUri
+        val clipMime = fpPair?.second ?: top.mimeType.ifBlank { "image/jpeg" }
+        val clipLabel = if (top.fromPc) InputAccessibilityService.PC_IMAGE_CLIP_LABEL else "Screenshot"
         mainHandler.post {
             try {
-                val clipCtx = InputAccessibilityService.instance ?: ctx
-                val cm = clipCtx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = ClipData.newUri(ctx.contentResolver, "Screenshot", contentUri)
-                cm.setPrimaryClip(clip)
-                Log.d("VIT", "screenshot -> clipboard id=${top.id} name=${top.displayName} size=${top.sizeBytes}")
+                val ok = InputAccessibilityService.setPrimaryImageClip(ctx, clipUri, clipMime, clipLabel)
+                Log.d("VIT", "screenshot -> clipboard ok=$ok id=${top.id} fromPc=${top.fromPc} uri=$clipUri size=${top.sizeBytes}")
             } catch (e: Exception) {
                 Log.d("VIT", "screenshot clipboard failed: ${e.message}")
             }
         }
-        uploadToPcClipboard(contentUri, top.mimeType, top.sizeBytes)
+        if (!top.fromPc) {
+            uploadToPcClipboard(contentUri, top.mimeType, top.sizeBytes)
+        }
+    }
+
+    private fun copyToFileProviderUri(
+        contentUri: Uri,
+        id: Long,
+        mimeType: String,
+        displayName: String,
+        fromPc: Boolean
+    ): Pair<Uri, String>? {
+        return try {
+            val ext = extensionForMime(mimeType, displayName)
+            val resolvedMime = when (ext) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            val clipDir = java.io.File(ctx.cacheDir, "clip").apply { mkdirs() }
+            val prefix = if (fromPc) "pc" else "shot"
+            val outFile = java.io.File(clipDir, "${prefix}_${id}.$ext")
+            ctx.contentResolver.openInputStream(contentUri)?.use { input ->
+                val bytes = input.readBytes()
+                if (bytes.isEmpty() || bytes.size > MAX_PC_UPLOAD_BYTES) return null
+                outFile.writeBytes(bytes)
+            } ?: return null
+            clipDir.listFiles()
+                ?.filter { it != outFile }
+                ?.sortedByDescending { it.lastModified() }
+                ?.drop(1)
+                ?.forEach { it.delete() }
+            val fpUri = androidx.core.content.FileProvider.getUriForFile(
+                ctx,
+                "${ctx.packageName}.fileprovider",
+                outFile
+            )
+            fpUri to resolvedMime
+        } catch (e: Exception) {
+            Log.d("VIT", "screenshot fileprovider copy failed: ${e.message}")
+            null
+        }
     }
 
     private fun uploadToPcClipboard(uri: Uri, mimeType: String, sizeBytes: Long) {

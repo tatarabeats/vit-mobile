@@ -57,5 +57,37 @@ class ScreenshotClipboardWatcherTest {
     @Test
     fun tempPasteLabelIsStableAndNonBlank() {
         org.junit.Assert.assertEquals("VIT_TEMP_PASTE", InputAccessibilityService.TEMP_PASTE_LABEL)
+        org.junit.Assert.assertEquals("VIT_RESTORE_CLIP", InputAccessibilityService.RESTORE_IMAGE_CLIP_LABEL)
+        org.junit.Assert.assertEquals("VIT_PC_CLIP", InputAccessibilityService.PC_IMAGE_CLIP_LABEL)
+    }
+
+    @Test
+    fun phoneClipImageDetectionAndExtensionResolution() {
+        assertTrue(ScreenshotClipboardWatcher.isPhoneClipImage("Pictures/PhoneClip/", "foo.png"))
+        assertTrue(ScreenshotClipboardWatcher.isPhoneClipImage("Pictures/", "pc_20261218_150000.jpg"))
+        assertFalse(ScreenshotClipboardWatcher.isPhoneClipImage("DCIM/Camera/", "IMG_001.jpg"))
+        assertTrue(ScreenshotClipboardWatcher.isManagedImage("Pictures/PhoneClip/", "pc_1.png"))
+        assertTrue(ScreenshotClipboardWatcher.isManagedImage("DCIM/Screenshots/", "Screenshot_1.jpg"))
+
+        org.junit.Assert.assertEquals("png", ScreenshotClipboardWatcher.extensionForMime("image/png", "x"))
+        org.junit.Assert.assertEquals("webp", ScreenshotClipboardWatcher.extensionForMime(null, "a.WEBP"))
+        org.junit.Assert.assertEquals("jpg", ScreenshotClipboardWatcher.extensionForMime("image/jpeg", "a.jpg"))
+    }
+
+    @Test
+    fun externalCopyDetectionAndFreshnessChecks() {
+        assertTrue(InputAccessibilityService.isCopyActionLabel("コピー"))
+        assertTrue(InputAccessibilityService.isCopyActionLabel("リンクアドレスをコピー"))
+        assertTrue(InputAccessibilityService.isCopyActionLabel("Copy"))
+        assertTrue(InputAccessibilityService.isCopyActionLabel("Copy link text"))
+        assertTrue(InputAccessibilityService.isCopyActionLabel("切り取り"))
+        assertFalse(InputAccessibilityService.isCopyActionLabel("貼り付け"))
+        assertFalse(InputAccessibilityService.isCopyActionLabel("Paste"))
+        assertFalse(InputAccessibilityService.isCopyActionLabel("コピーと貼り付けの長い説明文ですがボタンではありません。"))
+
+        assertFalse(InputAccessibilityService.shouldInvalidateImageClip(1500L, 2000L))
+        assertTrue(InputAccessibilityService.shouldInvalidateImageClip(2001L, 2000L))
+        assertTrue(InputAccessibilityService.isRememberedImageFresh(10_000L, 5_000L))
+        assertFalse(InputAccessibilityService.isRememberedImageFresh(700_000L, 1_000L))
     }
 }

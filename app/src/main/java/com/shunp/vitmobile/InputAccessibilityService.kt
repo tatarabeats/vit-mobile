@@ -21,12 +21,87 @@ class InputAccessibilityService : AccessibilityService() {
     companion object {
         const val ACTION_PASTE = "com.shunp.vitmobile.ACTION_PASTE"
         const val ACTION_DEBUG_INSERT = "com.shunp.vitmobile.DEBUG_INSERT"
+        const val ACTION_EXTERNAL_CLIP_TEXT = "com.shunp.vitmobile.EXTERNAL_CLIP_TEXT"
         const val EXTRA_TEXT = "text"
         const val CLAUDE_PACKAGE = "com.anthropic.claude"
         internal const val TEMP_PASTE_LABEL = "VIT_TEMP_PASTE"
+        internal const val RESTORE_IMAGE_CLIP_LABEL = "VIT_RESTORE_CLIP"
+        internal const val PC_IMAGE_CLIP_LABEL = "VIT_PC_CLIP"
+        internal const val IMAGE_CLIP_KEEP_MS = 600_000L
         private const val TAG = "VIT_ACC"
         @Volatile
         private var pasteClipGen = 0L
+        @Volatile
+        private var rememberedImageClip: android.content.ClipData? = null
+        @Volatile
+        private var rememberedImageSetAt = 0L
+        @Volatile
+        private var selfClipWriteUntil = 0L
+
+        internal fun shouldInvalidateImageClip(nowMs: Long, selfWriteUntilMs: Long): Boolean =
+            nowMs > selfWriteUntilMs
+
+        internal fun isRememberedImageFresh(nowMs: Long, setAtMs: Long): Boolean =
+            setAtMs > 0L && (nowMs - setAtMs) in 0L..IMAGE_CLIP_KEEP_MS
+
+        internal fun isCopyActionLabel(label: String?): Boolean {
+            val s = label?.trim()?.lowercase() ?: return false
+            if (s.isEmpty() || s.length > 40) return false
+            if (s.contains("貼り付け") || s.contains("貼付") || s.contains("paste")) return false
+            return s.contains("コピー") || s.contains("切り取り") ||
+                s == "copy" || s.startsWith("copy ") || s.endsWith(" copy") ||
+                s == "cut" || s.startsWith("cut ") || s.contains("copied")
+        }
+
+        internal fun markSelfClipWrite(windowMs: Long = 1000L) {
+            selfClipWriteUntil = android.os.SystemClock.uptimeMillis() + windowMs
+        }
+
+        internal fun clearRememberedImageClip() {
+            rememberedImageClip = null
+            rememberedImageSetAt = 0L
+        }
+
+        internal fun onExternalClipChanged(nowMs: Long = android.os.SystemClock.uptimeMillis()) {
+            if (shouldInvalidateImageClip(nowMs, selfClipWriteUntil)) {
+                clearRememberedImageClip()
+            }
+        }
+
+        internal fun setPrimaryImageClip(
+            ctx: Context,
+            uri: android.net.Uri,
+            mimeType: String,
+            label: String
+        ): Boolean {
+            val clipCtx = instance ?: ctx
+            val cm = clipCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+            val desc = android.content.ClipDescription(label, arrayOf(mimeType))
+            val clip = android.content.ClipData(desc, android.content.ClipData.Item(uri))
+            markSelfClipWrite(1000L)
+            cm.setPrimaryClip(clip)
+            rememberedImageClip = clip
+            rememberedImageSetAt = android.os.SystemClock.uptimeMillis()
+            return true
+        }
+
+        internal fun buildRestoredImageClip(
+            nowMs: Long = android.os.SystemClock.uptimeMillis()
+        ): android.content.ClipData? {
+            val src = rememberedImageClip ?: return null
+            if (!isRememberedImageFresh(nowMs, rememberedImageSetAt)) {
+                clearRememberedImageClip()
+                return null
+            }
+            if (src.itemCount == 0) return null
+            val uri = src.getItemAt(0)?.uri ?: return null
+            val d = src.description
+            val mimes = Array(d.mimeTypeCount) { d.getMimeType(it) }
+            return android.content.ClipData(
+                android.content.ClipDescription(RESTORE_IMAGE_CLIP_LABEL, mimes),
+                android.content.ClipData.Item(uri)
+            )
+        }
 
         internal fun createTempPasteClip(text: String): android.content.ClipData {
             val clip = android.content.ClipData.newPlainText(TEMP_PASTE_LABEL, text)
@@ -191,6 +266,17 @@ class InputAccessibilityService : AccessibilityService() {
             }
         }
     }
+    private val externalClipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, intent: Intent?) {
+            if (intent?.action == ACTION_EXTERNAL_CLIP_TEXT) {
+                clearRememberedImageClip()
+                Log.d(TAG, "external clip text broadcast -> cleared remembered image")
+            }
+        }
+    }
+    private val primaryClipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        onExternalClipChanged()
+    }
     private val debugSidebarReceiver = DebugSidebarTargetReceiver()
     /** 試験用（debug ビルドだけ）: 録音なしで、話した文と同じ道（挿入→自動送信）を通す */
     private val debugInsertReceiver = object : BroadcastReceiver() {
@@ -222,12 +308,20 @@ class InputAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
 
         val filter = IntentFilter(ACTION_PASTE)
+        val extClipFilter = IntentFilter(ACTION_EXTERNAL_CLIP_TEXT)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(externalClipReceiver, extClipFilter, Context.RECEIVER_EXPORTED)
         } else {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(receiver, filter)
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(externalClipReceiver, extClipFilter)
         }
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.addPrimaryClipChangedListener(primaryClipListener)
+        } catch (_: Exception) {}
         instance = this
         if (BuildConfig.DEBUG) {
             val debugFilter = IntentFilter(DebugSidebarTargetReceiver.ACTION)
@@ -260,6 +354,11 @@ class InputAccessibilityService : AccessibilityService() {
         shizukuSwipe?.close()
         shizukuSwipe = null
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
+        try { unregisterReceiver(externalClipReceiver) } catch (_: Exception) {}
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.removePrimaryClipChangedListener(primaryClipListener)
+        } catch (_: Exception) {}
         if (BuildConfig.DEBUG) try { unregisterReceiver(debugSidebarReceiver) } catch (_: Exception) {}
         if (BuildConfig.DEBUG) try { unregisterReceiver(debugInsertReceiver) } catch (_: Exception) {}
         cancelSidebarSwipe()
@@ -273,6 +372,10 @@ class InputAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         handler.removeCallbacks(recoverSecureForeground)
         if (instance === this && !AccPause.active) secureApps.observerStopped()
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.removePrimaryClipChangedListener(primaryClipListener)
+        } catch (_: Exception) {}
         shizukuSwipe?.close()
         shizukuSwipe = null
         hideFreezeFrame(0)
@@ -327,6 +430,31 @@ class InputAccessibilityService : AccessibilityService() {
         // 2026-11-05 駿平さん「邪魔なポップアップが出てるだけ」→ 重ね表示はやめる（ページの中に出すのはブラウザーの拡張機能で行う）
         if (AmazonPanel.ENABLED && (ep in AmazonPanel.BROWSERS || e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)) {
             try { amazonPanel.onEvent(findAppRoot()) } catch (_: Exception) {}
+        }
+        // 外部コピー操作・コピー通知の検知（スクショ保持を上書きしないため）
+        if (ep != packageName && rememberedImageClip != null) {
+            if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+                val clickLabels = ArrayList<String>(4)
+                e.contentDescription?.toString()?.let(clickLabels::add)
+                e.text?.forEach { it?.toString()?.let(clickLabels::add) }
+                e.source?.let { s ->
+                    s.contentDescription?.toString()?.let(clickLabels::add)
+                    s.text?.toString()?.let(clickLabels::add)
+                }
+                if (clickLabels.any { isCopyActionLabel(it) }) {
+                    onExternalClipChanged()
+                    Log.d(TAG, "copy click detected -> cleared remembered image")
+                }
+            } else if (e.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+                val msg = buildString {
+                    append(e.contentDescription?.toString() ?: "")
+                    e.text?.forEach { append(" ").append(it?.toString() ?: "") }
+                }.lowercase()
+                if (msg.contains("コピー") || msg.contains("copied") || msg.contains("clipboard")) {
+                    onExternalClipChanged()
+                    Log.d(TAG, "copy notification detected -> cleared remembered image")
+                }
+            }
         }
         // ホーム画面でカード・銀行アプリのアイコンを押した瞬間に、開く前からデバッグを切る
         if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && ep in SecureLabels.LAUNCHERS) {
@@ -1443,6 +1571,7 @@ class InputAccessibilityService : AccessibilityService() {
         fun attemptPaste(target: AccessibilityNodeInfo): Boolean {
             if (cm == null) return false
             return try {
+                markSelfClipWrite(1000L)
                 cm.setPrimaryClip(createTempPasteClip(text))
                 target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 var ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -1564,8 +1693,13 @@ class InputAccessibilityService : AccessibilityService() {
         handler.postDelayed({
             if (gen != pasteClipGen) return@postDelayed
             try {
+                markSelfClipWrite(1000L)
+                val restored = if (backup == null) buildRestoredImageClip() else null
                 if (backup != null) {
                     cm.setPrimaryClip(backup)
+                } else if (restored != null) {
+                    cm.setPrimaryClip(restored)
+                    Log.d(TAG, "restored remembered image clip after paste")
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     cm.clearPrimaryClip()
                 }
@@ -1613,13 +1747,14 @@ class InputAccessibilityService : AccessibilityService() {
         return findFocusedInput() ?: node
     }
 
-    /** クリップボードに一時的に置いて ACTION_PASTE で貼る。終わったら元に戻すか完全消去する */
+    /** クリップボードに一時的に置いて ACTION_PASTE で貼る。終わったら元に戻すか画像保持／完全消去する */
     private fun pasteViaClipboard(node: AccessibilityNodeInfo, text: String): Boolean {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
         val rawBackup = try { cm.primaryClip } catch (_: Exception) { null }
         val backup = if (rawBackup?.description?.label?.toString() == TEMP_PASTE_LABEL) null else rawBackup
         val gen = ++pasteClipGen
         return try {
+            markSelfClipWrite(1000L)
             cm.setPrimaryClip(createTempPasteClip(text))
             node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             var ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -1628,16 +1763,7 @@ class InputAccessibilityService : AccessibilityService() {
                 ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             }
             Log.d(TAG, "clipboard paste ok=$ok")
-            handler.postDelayed({
-                if (gen != pasteClipGen) return@postDelayed
-                try {
-                    if (backup != null) {
-                        cm.setPrimaryClip(backup)
-                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        cm.clearPrimaryClip()
-                    }
-                } catch (_: Exception) {}
-            }, 300)
+            scheduleClipRestore(backup, gen, 300L)
             ok
         } catch (_: Exception) {
             false
