@@ -4,6 +4,14 @@ set -euo pipefail
 PORT=18081
 python3 tools/clip_image_e2e_server.py "$PORT" > clip-e2e-server.log 2>&1 &
 SRV_PID=$!
+dump_on_err() {
+  echo "=== E2E server events ==="
+  curl -s "http://127.0.0.1:${PORT}/events" || true
+  echo ""
+  echo "=== VIT/VIT_ACC logcat ==="
+  adb logcat -d -s VIT:D VIT_ACC:D | tail -n 80 || true
+}
+trap dump_on_err ERR
 trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
 
 sleep 1
@@ -59,11 +67,14 @@ adb push /tmp/test_clip_shot.png /data/local/tmp/test_clip_shot.png
 insert_mediastore_image() {
   local name="$1"
   local rel_path="$2"
-  local id
-  adb shell "content insert --uri content://media/external/images/media --bind _display_name:s:${name} --bind mime_type:s:image/png --bind relative_path:s:${rel_path} --bind is_pending:i:1" >/dev/null
-  id=$(adb shell "content query --uri content://media/external/images/media --projection _id --where \"_display_name='${name}'\"" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -n 1)
+  local out id
+  out=$(adb shell "content insert --uri content://media/external/images/media --bind _display_name:s:${name} --bind mime_type:s:image/png --bind relative_path:s:${rel_path}" 2>&1) || true
+  id=$(printf '%s\n' "$out" | sed -n 's|.*/\([0-9][0-9]*\).*|\1|p' | head -n 1)
   if [ -z "$id" ]; then
-    echo "Failed to insert MediaStore row for $name"
+    id=$(adb shell "content query --uri content://media/external/images/media --projection _id --where \"_display_name='${name}'\"" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -n 1)
+  fi
+  if [ -z "$id" ]; then
+    echo "Failed to insert MediaStore row for $name (out=$out)" >&2
     return 1
   fi
   adb shell "content write --uri content://media/external/images/media/${id} < /data/local/tmp/test_clip_shot.png"
