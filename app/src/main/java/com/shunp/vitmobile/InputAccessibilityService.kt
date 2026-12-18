@@ -288,6 +288,12 @@ class InputAccessibilityService : AccessibilityService() {
                 handler.postDelayed({ diag("secure-test: home"); performGlobalAction(GLOBAL_ACTION_HOME) }, homeAfter)
                 return
             }
+            val findTarget = intent.getStringExtra("find_node")
+            if (!findTarget.isNullOrBlank()) {
+                val seq = intent.getStringExtra("seq") ?: "0"
+                handler.post { debugFindNode(findTarget, seq) }
+                return
+            }
             val t = intent.getStringExtra("text")?.take(200) ?: return
             debugDryRun = intent.getBooleanExtra("dry", false)
             handler.post { pasteOrSetText(t) }
@@ -2245,6 +2251,58 @@ class InputAccessibilityService : AccessibilityService() {
             if (found != null) return found
         }
         return null
+    }
+
+    private fun debugFindNode(target: String, seq: String) {
+        if (!BuildConfig.DEBUG) return
+        data class Hit(val rect: Rect, val winType: Int, val cls: String)
+        val hits = mutableListOf<Hit>()
+        val nodes = mutableListOf<String>()
+        val seenRoots = HashSet<AccessibilityNodeInfo>()
+
+        fun walk(n: AccessibilityNodeInfo?, winType: Int, depth: Int) {
+            if (n == null || depth > 40) return
+            val cls = n.className?.toString().orEmpty()
+            val t = n.text?.toString().orEmpty()
+            val d = n.contentDescription?.toString().orEmpty()
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            val hasArea = r.width() > 0 && r.height() > 0
+            if ((t.isNotEmpty() || d.isNotEmpty()) && nodes.size < 30) {
+                nodes += "winType=$winType cls=$cls t=$t d=$d b=$r"
+            }
+            if (hasArea) {
+                val matched = when (target) {
+                    "__TEXTAREA__" -> cls.contains("EditText") && !(n.viewIdResourceName ?: "").contains("url_bar")
+                    "__PASTE__" -> !cls.contains("EditText") && !cls.contains("WebView") &&
+                        (t.trim().lowercase() in setOf("paste", "貼り付け") ||
+                            d.trim().lowercase() in setOf("paste", "貼り付け"))
+                    else -> t.contains(target) || d.contains(target)
+                }
+                if (matched) hits += Hit(Rect(r), winType, cls)
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), winType, depth + 1)
+        }
+
+        val allWindows = try { windows.orEmpty() } catch (_: Exception) { emptyList() }
+        for (w in allWindows) {
+            val root = try { w.root } catch (_: Exception) { null } ?: continue
+            if (seenRoots.add(root)) walk(root, w.type, 0)
+        }
+        val activeRoot = try { rootInActiveWindow } catch (_: Exception) { null }
+        if (activeRoot != null && seenRoots.add(activeRoot)) {
+            walk(activeRoot, -1, 0)
+        }
+
+        val best = hits.minByOrNull { it.rect.top }
+        if (best != null) {
+            Log.d(TAG, "debug-find seq=$seq hit target=$target x=${best.rect.centerX()} y=${best.rect.centerY()} bounds=${best.rect} winType=${best.winType} cls=${best.cls}")
+        } else {
+            Log.d(TAG, "debug-find seq=$seq miss target=$target windows=${allWindows.size}")
+            for (entry in nodes) {
+                Log.d(TAG, "debug-find seq=$seq node $entry")
+            }
+        }
     }
 
     private fun getClipboardText(): String? {

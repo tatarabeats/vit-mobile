@@ -109,8 +109,7 @@ open_chrome_case() {
   sleep 1
   adb shell am start -W -a android.intent.action.VIEW -d "http://127.0.0.1:${PORT}/clip-test?case=${c}" com.android.chrome
   for i in $(seq 1 20); do
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-    if adb shell cat /sdcard/ui.xml 2>/dev/null | grep -q "Copy text"; then
+    if find_node_center "Copy text" >/dev/null; then
       return 0
     fi
     sleep 1
@@ -119,42 +118,31 @@ open_chrome_case() {
   return 1
 }
 
+FIND_SEQ_FILE="/tmp/vit_find_seq_$$"
+rm -f "$FIND_SEQ_FILE"
 find_node_center() {
   local pattern="$1"
-  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 || true
-  adb shell cat /sdcard/ui.xml 2>/dev/null | python3 -c "
-import sys, xml.etree.ElementTree as ET, re
-raw = sys.stdin.read()
-start = raw.find('<hierarchy')
-if start < 0: sys.exit(1)
-root = ET.fromstring(raw[start:])
-pat = sys.argv[1]
-cands = []
-for n in root.iter('node'):
-    txt = n.attrib.get('text', '')
-    desc = n.attrib.get('content-desc', '')
-    cls = n.attrib.get('class', '')
-    bnd = n.attrib.get('bounds', '')
-    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bnd)
-    if not m: continue
-    x1, y1, x2, y2 = map(int, m.groups())
-    if x2 <= x1 or y2 <= y1: continue
-    if pat == '__TEXTAREA__' and 'EditText' in cls and 'url_bar' not in n.attrib.get('resource-id', ''):
-        cands.append((0, (x1+x2)//2, (y1+y2)//2, x1, y1, x2, y2))
-    elif pat == '__PASTE__':
-        if 'EditText' in cls or 'WebView' in cls: continue
-        for v in (txt, desc):
-            vl = v.strip().lower()
-            if vl in ('paste', '貼り付け'):
-                cands.append((0, (x1+x2)//2, (y1+y2)//2, y1))
-    else:
-        if pat in txt or pat in desc:
-            cands.append((0, (x1+x2)//2, (y1+y2)//2))
-if not cands:
-    sys.exit(1)
-cands.sort(key=lambda t: (t[0], t[-1]))
-print(cands[0][1], cands[0][2])
-" "$pattern"
+  local seq=$(( $(cat "$FIND_SEQ_FILE" 2>/dev/null || echo 0) + 1 ))
+  printf '%s' "$seq" > "$FIND_SEQ_FILE"
+  adb shell am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es find_node "$pattern" --es seq "$seq" >/dev/null
+  local line=""
+  for _ in $(seq 1 15); do
+    line=$(adb logcat -d -s VIT_ACC:D | tr -d '\r' | grep -E "debug-find seq=${seq} (hit|miss) " | tail -n 1 || true)
+    if [ -n "$line" ]; then
+      break
+    fi
+    sleep 0.15
+  done
+  if printf '%s\n' "$line" | grep -q " hit "; then
+    local x y
+    x=$(printf '%s\n' "$line" | sed -n 's/.* x=\([0-9][0-9]*\).*/\1/p')
+    y=$(printf '%s\n' "$line" | sed -n 's/.* y=\([0-9][0-9]*\).*/\1/p')
+    if [ -n "$x" ] && [ -n "$y" ]; then
+      echo "$x $y"
+      return 0
+    fi
+  fi
+  return 1
 }
 
 trigger_chrome_paste() {
@@ -187,7 +175,9 @@ trigger_chrome_paste() {
     fi
   done
   echo "Paste button not found after retries"
-  adb shell cat /sdcard/ui.xml 2>/dev/null | python3 -c "import sys,xml.etree.ElementTree as ET; r=sys.stdin.read(); s=r.find('<hierarchy'); print('\n'.join(f'{n.attrib.get(\"class\")} t={n.attrib.get(\"text\")!r} d={n.attrib.get(\"content-desc\")!r} b={n.attrib.get(\"bounds\")}' for n in ET.fromstring(r[s:]).iter('node') if n.attrib.get('text') or n.attrib.get('content-desc'))) if s>=0 else print('no xml')" || true
+  local last_seq
+  last_seq=$(cat "$FIND_SEQ_FILE" 2>/dev/null || echo 0)
+  adb logcat -d -s VIT_ACC:D | grep "debug-find seq=${last_seq} " | tail -n 40 || true
   return 1
 }
 
