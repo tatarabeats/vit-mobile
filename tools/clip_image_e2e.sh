@@ -16,6 +16,8 @@ dump_on_err() {
   adb shell "dumpsys package com.shunp.vitmobile | grep -E 'READ_MEDIA|READ_EXTERNAL'" || true
   echo "=== VIT/VIT_ACC logcat ==="
   adb logcat -d -s VIT:D VIT_ACC:D | tail -n 80 || true
+  echo "=== chromium log ==="
+  adb logcat -d -s chromium:W chromium:E | tail -n 30 || true
 }
 trap dump_on_err ERR
 trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
@@ -140,13 +142,11 @@ for n in root.iter('node'):
     if pat == '__TEXTAREA__' and 'EditText' in cls and 'url_bar' not in n.attrib.get('resource-id', ''):
         cands.append((0, (x1+x2)//2, (y1+y2)//2, x1, y1, x2, y2))
     elif pat == '__PASTE__':
-        if 'EditText' in cls: continue
+        if 'EditText' in cls or 'WebView' in cls: continue
         for v in (txt, desc):
             vl = v.strip().lower()
             if vl in ('paste', '貼り付け'):
                 cands.append((0, (x1+x2)//2, (y1+y2)//2, y1))
-            elif ('paste' in vl or '貼り付け' in vl) and 'plain' not in vl and '書式なし' not in vl:
-                cands.append((1, (x1+x2)//2, (y1+y2)//2, y1))
     else:
         if pat in txt or pat in desc:
             cands.append((0, (x1+x2)//2, (y1+y2)//2))
@@ -162,14 +162,19 @@ trigger_chrome_paste() {
   xy=$(find_node_center "__TEXTAREA__")
   local tx=${xy% *}
   local ty=${xy#* }
-  # Focus textarea, then trigger floating selection menu on Chrome
+  local cx=$((tx - 100))
+  if [ "$cx" -lt 30 ]; then cx=30; fi
+  local cy=$((ty - 40))
+  # Focus textarea, then trigger floating selection menu near caret
   adb shell input tap "$tx" "$ty"
   sleep 0.6
   for attempt in 1 2 3; do
     if [ "$attempt" -eq 1 ]; then
-      adb shell input swipe "$tx" "$ty" "$tx" "$ty" 900
+      adb shell input swipe "$cx" "$cy" "$cx" "$cy" 900
+    elif [ "$attempt" -eq 2 ]; then
+      adb shell input tap "$cx" "$cy"
     else
-      adb shell input tap "$tx" "$ty"
+      adb shell input swipe "$tx" "$ty" "$tx" "$ty" 900
     fi
     sleep 0.8
     local pxy=""
@@ -182,7 +187,7 @@ trigger_chrome_paste() {
     fi
   done
   echo "Paste button not found after retries"
-  adb shell cat /sdcard/ui.xml 2>/dev/null | head -c 3000 || true
+  adb shell cat /sdcard/ui.xml 2>/dev/null | python3 -c "import sys,xml.etree.ElementTree as ET; r=sys.stdin.read(); s=r.find('<hierarchy'); print('\n'.join(f'{n.attrib.get(\"class\")} t={n.attrib.get(\"text\")!r} d={n.attrib.get(\"content-desc\")!r} b={n.attrib.get(\"bounds\")}' for n in ET.fromstring(r[s:]).iter('node') if n.attrib.get('text') or n.attrib.get('content-desc'))) if s>=0 else print('no xml')" || true
   return 1
 }
 
