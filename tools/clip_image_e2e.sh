@@ -241,9 +241,11 @@ for i in $(seq 1 20); do
   sleep 0.3
 done
 adb logcat -d -s VIT_ACC:D | grep -E "restored remembered image|insert: pasted"
+adb logcat -d -s VIT_ACC:D | grep -q "restored remembered image clip after paste"
 clxy=$(find_node_center "Clear")
 adb shell input tap "${clxy% *}" "${clxy#* }"
 sleep 0.4
+curl -sf -X POST "http://127.0.0.1:${PORT}/reset" >/dev/null
 trigger_chrome_paste
 wait_paste_event "testB" "image"
 adb exec-out screencap -p > shot-clip-B.png

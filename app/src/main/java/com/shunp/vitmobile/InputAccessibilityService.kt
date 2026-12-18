@@ -53,6 +53,13 @@ class InputAccessibilityService : AccessibilityService() {
                 s == "cut" || s.startsWith("cut ") || s.contains("copied")
         }
 
+        internal fun isCopyNotificationMessage(text: String?): Boolean {
+            val s = text?.trim()?.lowercase() ?: return false
+            if (s.isEmpty()) return false
+            if (s.contains("pasted") || s.contains("paste") || s.contains("貼り付け") || s.contains("貼付")) return false
+            return s.contains("copied") || s.contains("コピー")
+        }
+
         internal fun markSelfClipWrite(windowMs: Long = 1000L) {
             selfClipWriteUntil = android.os.SystemClock.uptimeMillis() + windowMs
         }
@@ -455,10 +462,12 @@ class InputAccessibilityService : AccessibilityService() {
                 val msg = buildString {
                     append(e.contentDescription?.toString() ?: "")
                     e.text?.forEach { append(" ").append(it?.toString() ?: "") }
-                }.lowercase()
-                if (msg.contains("コピー") || msg.contains("copied") || msg.contains("clipboard")) {
-                    onExternalClipChanged()
-                    Log.d(TAG, "copy notification detected -> cleared remembered image")
+                }
+                if (isCopyNotificationMessage(msg) &&
+                    shouldInvalidateImageClip(android.os.SystemClock.uptimeMillis(), selfClipWriteUntil)
+                ) {
+                    clearRememberedImageClip()
+                    Log.d(TAG, "copy notification detected -> cleared remembered image: ${msg.take(60)}")
                 }
             }
         }
@@ -2268,7 +2277,9 @@ class InputAccessibilityService : AccessibilityService() {
             val r = Rect()
             n.getBoundsInScreen(r)
             val hasArea = r.width() > 0 && r.height() > 0
-            if ((t.isNotEmpty() || d.isNotEmpty()) && nodes.size < 30) {
+            if (winType != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                (t.isNotEmpty() || d.isNotEmpty()) && nodes.size < 30
+            ) {
                 nodes += "winType=$winType cls=$cls t=$t d=$d b=$r"
             }
             if (hasArea) {

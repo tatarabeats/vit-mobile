@@ -85,6 +85,11 @@ class ScreenshotClipboardWatcherTest {
         assertFalse(InputAccessibilityService.isCopyActionLabel("Paste"))
         assertFalse(InputAccessibilityService.isCopyActionLabel("コピーと貼り付けの長い説明文ですがボタンではありません。"))
 
+        assertFalse(InputAccessibilityService.isCopyNotificationMessage("Chrome pasted from your clipboard"))
+        assertFalse(InputAccessibilityService.isCopyNotificationMessage("自作ブラウザーがクリップボードから貼り付けました"))
+        assertTrue(InputAccessibilityService.isCopyNotificationMessage("Copied to clipboard"))
+        assertTrue(InputAccessibilityService.isCopyNotificationMessage("クリップボードにコピーしました"))
+
         assertFalse(InputAccessibilityService.shouldInvalidateImageClip(1500L, 2000L))
         assertTrue(InputAccessibilityService.shouldInvalidateImageClip(2001L, 2000L))
         assertTrue(InputAccessibilityService.isRememberedImageFresh(10_000L, 5_000L))
