@@ -140,6 +140,7 @@ for n in root.iter('node'):
     if pat == '__TEXTAREA__' and 'EditText' in cls and 'url_bar' not in n.attrib.get('resource-id', ''):
         cands.append((0, (x1+x2)//2, (y1+y2)//2, x1, y1, x2, y2))
     elif pat == '__PASTE__':
+        if 'EditText' in cls: continue
         for v in (txt, desc):
             vl = v.strip().lower()
             if vl in ('paste', '貼り付け'):
@@ -245,6 +246,9 @@ for i in $(seq 1 20); do
   sleep 0.3
 done
 adb logcat -d -s VIT_ACC:D | grep -E "restored remembered image|insert: pasted"
+clxy=$(find_node_center "Clear")
+adb shell input tap "${clxy% *}" "${clxy#* }"
+sleep 0.4
 trigger_chrome_paste
 wait_paste_event "testB" "image"
 adb exec-out screencap -p > shot-clip-B.png

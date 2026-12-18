@@ -35,7 +35,7 @@ PAGE_HTML = """<!doctype html>
     <button id="copyBtn" type="button" onclick="copyText()">Copy text</button>
     <button id="clearBtn" type="button" onclick="clearBox()">Clear</button>
   </div>
-  <textarea id="box" placeholder="Tap or long-press here to paste"></textarea>
+  <textarea id="box" placeholder="Input field"></textarea>
   <div id="status">ready</div>
 
 <script>
