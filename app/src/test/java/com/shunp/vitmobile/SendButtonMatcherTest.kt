@@ -95,10 +95,46 @@ class SendButtonMatcherTest {
             "検索をクリア",
             "音声で検索",
             "画像をアップロード",
-            "新しいチャット"
+            "新しいチャット",
+            "Agent permissions preset selector, current: Turbo",
+            "保存した住所を表示します",
+            "Select model, current: Gemini"
         ).forEach {
             assertTrue("expected bad label: $it", SendButtonMatcher.isBadLabel(it))
         }
+    }
+
+    @Test
+    fun antigravityRejectsSelectorSavedAddressAndWideLeftPill() {
+        // 08:48:43 & 12-19 22:00:55 & 08:51:21 実機再現
+        val input = Box(63, 1947, 1017, 2067)
+        val preset = cand("preset", 711, 2073, 819, 2181, bad = SendButtonMatcher.isBadLabel("Agent permissions preset selector, current: Turbo"))
+        val savedAddr = cand("addr", 936, 2082, 1080, 2226, bad = SendButtonMatcher.isBadLabel("保存した住所を表示します"))
+        val wideLeftPill = cand("pill", 72, 1960, 624, 2035)
+        val realSend = cand("send", 927, 2085, 1011, 2169, send = true)
+
+        assertEquals(
+            "send",
+            SendButtonMatcher.pick(input, listOf(preset, savedAddr, wideLeftPill, realSend), setOf("old"), density, screenH, allowGuess = true)?.key
+        )
+        // 送信ボタン不在・推測有効でもセレクタや保存住所、左側広幅要素は押さない
+        assertNull(
+            SendButtonMatcher.pick(input, listOf(preset, savedAddr, wideLeftPill), setOf("old"), density, screenH, allowGuess = true)
+        )
+    }
+
+    @Test
+    fun unlabelledMiddleToolbarButtonIsNotPickedByGuessWhenRightEdgeMissing() {
+        val input = Box(63, 1947, 1017, 2067)
+        val middleToggle = cand("midToggle", 711, 2073, 819, 2181)
+        assertNull(
+            SendButtonMatcher.pick(input, listOf(middleToggle), emptySet(), density, screenH, allowGuess = true)
+        )
+        val rightEdgeSend = cand("rightSend", 927, 2085, 1011, 2169)
+        assertEquals(
+            "rightSend",
+            SendButtonMatcher.pick(input, listOf(middleToggle, rightEdgeSend), emptySet(), density, screenH, allowGuess = true)?.key
+        )
     }
 
     @Test

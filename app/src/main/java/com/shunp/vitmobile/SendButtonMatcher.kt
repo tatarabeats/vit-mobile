@@ -46,7 +46,10 @@ object SendButtonMatcher {
         "google account", "google アカウント", "アカウント", "account", "検索をクリア", "音声で検索",
         "共有", "share", "高評価", "低評価", "thumbs", "like", "dislike",
         "新しいチャット", "new chat", "ホーム", "home", "ログイン", "sign in", "サインイン",
-        "さらに表示", "show more"
+        "さらに表示", "show more",
+        "selector", "preset", "permissions", "select model", "where the agent runs", "current:",
+        "保存した住所", "保存された住所", "住所を表示", "saved address", "autofill",
+        "クレジットカード", "支払い方法", "お支払い", "password", "パスワード"
     )
 
     fun isSendLabel(label: String): Boolean {
@@ -125,6 +128,8 @@ object SendButtonMatcher {
         val topBand = (density * 48f).toInt()
         val bottomBand = (density * 140f).toInt()
         val maxW = maxOf((ir.width * 0.6f).toInt(), (density * 72f).toInt())
+        val unlabelledMaxW = (density * 104f).toInt()
+        val rightHalfMinX = maxOf(ir.centerX(), ir.left + (ir.width * 0.45f).toInt())
 
         fun nearInput(b: Box): Boolean =
             b.centerY() in (ir.top - topBand)..(ir.bottom + bottomBand) && b.width <= maxW
@@ -136,28 +141,31 @@ object SendButtonMatcher {
         if (byLabel != null) return byLabel
 
         // 2) 文字挿入前には押せなかったが、挿入後に新しく押せるようになったボタン
+        // ラベル無しの幅広カード/左側チップ（例: 08:51:21 552px desc=null）を誤タップしないよう幅と右側位置を絞る
         val sameRowOrBelowMinY = ir.top - (density * 12f).toInt()
         if (beforeEnabledKeys.isNotEmpty()) {
             val appeared = valid.filter {
                 it.key !in beforeEnabledKeys &&
                     nearInput(it.bounds) &&
-                    it.bounds.centerY() >= sameRowOrBelowMinY
+                    it.bounds.centerY() >= sameRowOrBelowMinY &&
+                    (it.hasSendLabel || (it.bounds.width <= unlabelledMaxW && it.bounds.centerX() >= rightHalfMinX))
             }
             appeared.maxByOrNull { it.bounds.right * 4 + it.bounds.bottom }?.let { return it }
         }
 
         if (!allowGuess) return null
 
-        // 3) 最後の1回だけ: 入力欄の同じ行の右側、または直下ツールバー右半分の小さいボタン
+        // 3) 最後の1回だけ: 入力欄の同じ行の右端、または直下ツールバー右端の小さいボタン
         val rowPad = (density * 12f).toInt()
         val rightEdgePad = (density * 24f).toInt()
+        val toolbarRightMinX = maxOf(ir.centerX(), ir.right - (density * 64f).toInt())
         return valid.filter { c ->
             val b = c.bounds
-            if (b.width > maxW) return@filter false
+            if (b.width > unlabelledMaxW) return@filter false
             val sameRowRight = b.centerY() in (ir.top - rowPad)..(ir.bottom + rowPad) &&
                 b.centerX() >= ir.right - rightEdgePad
             val toolbarRight = b.centerY() in ir.bottom..(ir.bottom + bottomBand) &&
-                b.centerX() >= ir.centerX()
+                b.centerX() >= toolbarRightMinX
             sameRowRight || toolbarRight
         }.maxByOrNull { it.bounds.right * 4 + it.bounds.bottom }
     }

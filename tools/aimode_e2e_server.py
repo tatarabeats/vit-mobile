@@ -141,6 +141,59 @@ function renderExpanded(isTall) {
   wrap.appendChild(row);
 }
 
+function renderAntigravity(busy) {
+  const main = document.querySelector('.main');
+  main.insertAdjacentHTML('afterbegin', '<div class="card"><div>Antigravity</div><div>Select model, current: Gemini</div><div>Where the agent runs</div><button style="width:220px;text-align:left;" onclick="badClick(\'left_pill\')">提案チップテスト</button></div>');
+  const wrap = document.getElementById('composer');
+  wrap.innerHTML = '';
+  const ta = document.createElement('textarea');
+  ta.id = 'q';
+  ta.className = 'tall';
+  ta.setAttribute('aria-label', 'Message input');
+  ta.placeholder = 'Ask anything';
+  wrap.appendChild(ta);
+
+  const row = document.createElement('div');
+  row.className = 'bar-row';
+  row.style.marginTop = '8px';
+
+  const preset = document.createElement('button');
+  preset.className = 'icon-btn';
+  preset.setAttribute('aria-label', 'Agent permissions preset selector, current: Turbo');
+  preset.textContent = 'Turbo';
+  preset.onclick = () => badClick('preset');
+
+  const savedAddr = document.createElement('button');
+  savedAddr.className = 'icon-btn';
+  savedAddr.setAttribute('aria-label', '保存した住所を表示します');
+  savedAddr.textContent = '住所';
+  savedAddr.onclick = () => badClick('saved_address');
+
+  const rightBtn = document.createElement('button');
+  rightBtn.id = 'sendBtn';
+  rightBtn.className = 'send-btn';
+  rightBtn.style.marginLeft = 'auto';
+  if (busy) {
+    rightBtn.setAttribute('aria-label', 'Stop generating');
+    rightBtn.textContent = 'Stop';
+    rightBtn.onclick = () => badClick('stop');
+  } else {
+    rightBtn.setAttribute('aria-label', 'Send message');
+    rightBtn.textContent = 'Send';
+    rightBtn.onclick = () => {
+      const val = ta.value;
+      document.getElementById('status').textContent = 'SUBMITTED:' + val;
+      sendEvent('submitted', { text: val });
+      ta.value = '';
+    };
+  }
+
+  row.appendChild(preset);
+  row.appendChild(savedAddr);
+  row.appendChild(rightBtn);
+  wrap.appendChild(row);
+}
+
 if (mode === 'folded') {
   const wrap = document.getElementById('composer');
   const fold = document.createElement('button');
@@ -157,6 +210,8 @@ if (mode === 'folded') {
     }, 30);
   };
   wrap.appendChild(fold);
+} else if (mode === 'antigravity' || mode === 'antigravity_busy') {
+  renderAntigravity(mode === 'antigravity_busy');
 } else {
   renderExpanded(mode === 'tall');
 }

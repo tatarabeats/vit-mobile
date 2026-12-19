@@ -38,6 +38,17 @@ wait_page_ready() {
   return 1
 }
 
+check_no_ime() {
+  local tag="$1"
+  local ime_info
+  ime_info="$(adb shell dumpsys input_method | grep -E 'mInputShown=|mIsInputViewShown=' | head -n 4 || true)"
+  echo "IME check ($tag): $ime_info"
+  if echo "$ime_info" | grep -qE 'mInputShown=true|mIsInputViewShown=true'; then
+    echo "FAILED ($tag): soft keyboard popped up unexpectedly!"
+    return 1
+  fi
+}
+
 run_case() {
   local mode="$1"
   local text="$2"
@@ -82,6 +93,7 @@ sys.exit(1)
   done
 
   adb exec-out screencap -p > "shot-${mode}-after.png"
+  check_no_ime "${mode}-immediate"
   if [ "$ok" -ne 1 ]; then
     echo "FAILED ($mode): submitted event not received"
     curl -s "http://127.0.0.1:${PORT}/events" || true
@@ -89,6 +101,8 @@ sys.exit(1)
     adb logcat -d -s VIT_ACC:D | tail -n 80 || true
     return 1
   fi
+  sleep 1.6
+  check_no_ime "${mode}-after-restore"
   if [ "$mode" = "folded" ]; then
     curl -sf "http://127.0.0.1:${PORT}/events?mode=${mode}" | python3 -c "
 import json, sys
@@ -101,10 +115,31 @@ assert any(e.get('kind') == 'fold_opened' for e in evs), f'fold_opened missing: 
 run_case "compact" "test ai mode query 1"
 run_case "folded" "follow up question 2"
 run_case "tall" "tall composer check 3"
+run_case "antigravity" "antigravity auto send 4"
+
+echo "=== Running E2E case mode=antigravity_busy ==="
+curl -sf -X POST "http://127.0.0.1:${PORT}/reset" >/dev/null
+adb shell am force-stop com.android.chrome
+sleep 1
+adb shell am start -W -a android.intent.action.VIEW -d "http://127.0.0.1:${PORT}/aimode?mode=antigravity_busy" com.android.chrome
+wait_page_ready
+sleep 1
+adb shell am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es text "'busy query 5'"
+sleep 4.5
+curl -sf "http://127.0.0.1:${PORT}/events?mode=antigravity_busy" | python3 -c "
+import json, sys
+evs = json.load(sys.stdin)
+bads = [e for e in evs if e.get('kind') == 'bad_click']
+assert not bads, f'FALSE_POSITIVE bad_click while busy: {bads}'
+print('BUSY_NO_FALSE_POSITIVE_OK', evs)
+"
+check_no_ime "antigravity_busy"
 
 adb shell run-as com.shunp.vitmobile cat files/autosend.log > autosend.log || true
 echo "---- autosend.log ----"
 cat autosend.log || true
+grep -q "softKb: hidden" autosend.log
+grep -q "softKb: restored auto" autosend.log
 
 echo "---- VIT_ACC ----"
 adb logcat -d -s VIT_ACC:D | tail -n 80 || true

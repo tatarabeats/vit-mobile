@@ -376,6 +376,7 @@ class InputAccessibilityService : AccessibilityService() {
         if (BuildConfig.DEBUG) try { unregisterReceiver(debugInsertReceiver) } catch (_: Exception) {}
         cancelSidebarSwipe()
         hideFreezeFrame(0)
+        restoreSoftKeyboardNow()
         isSidebarObservationEnabled = false
         instance = null
         OverlayService.refreshClaudeSwipe()
@@ -392,6 +393,7 @@ class InputAccessibilityService : AccessibilityService() {
         shizukuSwipe?.close()
         shizukuSwipe = null
         hideFreezeFrame(0)
+        restoreSoftKeyboardNow()
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -1352,6 +1354,50 @@ class InputAccessibilityService : AccessibilityService() {
 
     private val handler by lazy { android.os.Handler(mainLooper) }
 
+    private var softKbSuppressGen = 0L
+    private var softKbSuppressedByUs = false
+    private val softKbRestoreRunnable = Runnable { restoreSoftKeyboardNow() }
+
+    /**
+     * キーボードが閉じている状態での音声挿入中は、フォーカスや貼り付けに伴う
+     * ソフトキーボードの勝手な立ち上がりを OS 側で一時抑止し、送信ボタンの位置ズレを防ぐ。
+     */
+    private fun suppressSoftKeyboardForInsert(holdMs: Long = 2500L) {
+        if (imeTop() > 0 && !softKbSuppressedByUs) return
+        try {
+            val ctrl = softKeyboardController
+            if (!softKbSuppressedByUs) {
+                if (ctrl.showMode != SHOW_MODE_AUTO) return
+                if (!ctrl.setShowMode(SHOW_MODE_HIDDEN)) return
+                softKbSuppressedByUs = true
+                diag("softKb: hidden hold=${holdMs}ms")
+            }
+            softKbSuppressGen++
+            handler.removeCallbacks(softKbRestoreRunnable)
+            handler.postDelayed(softKbRestoreRunnable, holdMs)
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseSoftKeyboardAfter(delayMs: Long) {
+        if (!softKbSuppressedByUs) return
+        softKbSuppressGen++
+        handler.removeCallbacks(softKbRestoreRunnable)
+        handler.postDelayed(softKbRestoreRunnable, delayMs)
+    }
+
+    private fun restoreSoftKeyboardNow() {
+        handler.removeCallbacks(softKbRestoreRunnable)
+        if (!softKbSuppressedByUs) return
+        softKbSuppressedByUs = false
+        try {
+            val ctrl = softKeyboardController
+            if (ctrl.showMode == SHOW_MODE_HIDDEN) {
+                ctrl.setShowMode(SHOW_MODE_AUTO)
+                diag("softKb: restored auto")
+            }
+        } catch (_: Exception) {}
+    }
+
     // ==================== 前面アプリの窓と入力欄 ====================
 
     /**
@@ -1433,8 +1479,6 @@ class InputAccessibilityService : AccessibilityService() {
             expandCollapsedBar(root, pkg)
             return null
         }
-        n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         diag("insert: picked composer by itself pkg=$pkg")
         return n
     }
@@ -1549,10 +1593,12 @@ class InputAccessibilityService : AccessibilityService() {
      * 「まだ VIT の窓が前面」の瞬間に当たりやすかった（短いと入らない、の原因）。
      */
     private fun insertWithRetry(text: String, direct: Boolean, attempt: Int, expectPkg: String?) {
+        if (attempt == 0) suppressSoftKeyboardForInsert(2500L)
         // 待っている間に別のアプリへ移ったら入れない（喋った時のアプリにだけ入れる）
         val nowPkg = currentPackage()
         if (expectPkg != null && nowPkg != null && !nowPkg.equals(expectPkg, ignoreCase = true)) {
             diag("insert: abort, app changed $expectPkg -> $nowPkg")
+            releaseSoftKeyboardAfter(300L)
             return
         }
         val node = try { findTargetInput() } catch (_: Exception) { null }
@@ -1563,6 +1609,7 @@ class InputAccessibilityService : AccessibilityService() {
                 return
             }
             diag("insert: no input found pkg=${currentPackage()}")
+            releaseSoftKeyboardAfter(400L)
             return
         }
         val nr = Rect()
@@ -1589,6 +1636,7 @@ class InputAccessibilityService : AccessibilityService() {
                     maybeSendEnter(node, text, before)
                 } else {
                     diag("insert: failed after set_text pkg=$pkg")
+                    releaseSoftKeyboardAfter(400L)
                 }
             }, 60)  // 送信までを短く（2026-11-03）。入っていなければ貼り付けでやり直す
             return
@@ -1602,6 +1650,7 @@ class InputAccessibilityService : AccessibilityService() {
             return
         }
         diag("insert: failed on ${node.className} pkg=$pkg")
+        releaseSoftKeyboardAfter(400L)
     }
 
     /** ブラウザー Web 入力欄へ貼り付け、遅延反映もポーリングで確認しつつ二重貼り付け無しで最大 4 段階復旧する */
@@ -1612,6 +1661,7 @@ class InputAccessibilityService : AccessibilityService() {
         before: List<Spot>,
         pkg: String?
     ) {
+        suppressSoftKeyboardForInsert(3500L)
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val rawBackup = try { cm?.primaryClip } catch (_: Exception) { null }
         val backup = if (rawBackup?.description?.label?.toString() == TEMP_PASTE_LABEL) null else rawBackup
@@ -1642,7 +1692,9 @@ class InputAccessibilityService : AccessibilityService() {
             return try {
                 markSelfClipWrite(1000L)
                 cm.setPrimaryClip(createTempPasteClip(text))
-                target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                if (!target.isFocused) {
+                    target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                }
                 var ok = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
                 if (!ok) {
                     Thread.sleep(60)
@@ -1709,6 +1761,7 @@ class InputAccessibilityService : AccessibilityService() {
                 } else {
                     finished = true
                     scheduleClipRestore(backup, gen, 30L)
+                    releaseSoftKeyboardAfter(600L)
                     diag("insert: failed to land pkg=$pkg")
                 }
             }, 140)
@@ -1825,7 +1878,9 @@ class InputAccessibilityService : AccessibilityService() {
         return try {
             markSelfClipWrite(1000L)
             cm.setPrimaryClip(createTempPasteClip(text))
-            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            if (!node.isFocused) {
+                node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            }
             var ok = node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             if (!ok) {
                 Thread.sleep(80)
@@ -1848,7 +1903,6 @@ class InputAccessibilityService : AccessibilityService() {
                 combined
             )
         }
-        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, bundle)
         Log.d(TAG, "ACTION_SET_TEXT result=$ok len=${combined.length}")
         return ok
@@ -1917,6 +1971,7 @@ class InputAccessibilityService : AccessibilityService() {
         val pkg = node.packageName?.toString() ?: currentPackage()
         if (GeminiHost.isBrowserAddressBar(node)) {
             diag("auto enter: skip (address bar) pkg=$pkg")
+            releaseSoftKeyboardAfter(600L)
             return
         }
         val asApp = GeminiHost.appPackage(pkg, node)
@@ -1924,6 +1979,7 @@ class InputAccessibilityService : AccessibilityService() {
             // 試験用（debug ビルドだけ）: 送らずに、送る対象と判定したかだけ残して入力欄を空に戻す
             debugDryRun = false
             diag("dry-run: target=${Prefs.isAutoEnter(this, asApp)} pkg=$pkg as=$asApp")
+            releaseSoftKeyboardAfter(600L)
             handler.postDelayed({
                 val b = android.os.Bundle()
                 b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
@@ -1933,8 +1989,10 @@ class InputAccessibilityService : AccessibilityService() {
         }
         if (!Prefs.isAutoEnter(this, asApp)) {
             Log.d(TAG, "auto enter: skip (not target) pkg=$pkg")
+            releaseSoftKeyboardAfter(700L)
             return
         }
+        suppressSoftKeyboardForInsert(3500L)
         val probe = inserted.trim().take(12)
         val session = ++autoEnterSession
         // 1回目を早める（押せなければ 140ms 以降で安全条件を満たす時のみ押し直す）
@@ -1953,16 +2011,19 @@ class InputAccessibilityService : AccessibilityService() {
                 if (nowPkg != null && !nowPkg.equals(pkg, ignoreCase = true)) {
                     diag("attempt=$i abort: app changed $pkg -> $nowPkg")
                     autoEnterSession++
+                    releaseSoftKeyboardAfter(300L)
                     return@postDelayed
                 }
                 if (acted && probe.isNotEmpty() && !inputStillHas(node, probe)) {
                     diag("attempt=$i sent (input cleared) pkg=$pkg")
                     autoEnterSession++
+                    releaseSoftKeyboardAfter(600L)
                     return@postDelayed
                 }
                 if (i == delays.lastIndex) {
                     // 最後は確認だけ
                     diag("attempt=$i gave up pkg=$pkg")
+                    releaseSoftKeyboardAfter(600L)
                     return@postDelayed
                 }
                 if (acted) {
@@ -1971,12 +2032,14 @@ class InputAccessibilityService : AccessibilityService() {
                     if (hasNearbyStopOrCancelButton(root, inputBox)) {
                         diag("attempt=$i sent (stop/cancel button appeared) pkg=$pkg")
                         autoEnterSession++
+                        releaseSoftKeyboardAfter(600L)
                         return@postDelayed
                     }
                     // 一度押しても文字が残っている＝クリック反映待ち、またはキーボード変動による空振り。
                     // ブラウザーで同座標なら送信直後の「キャンセル」誤タップを防ぐため即終了する
                     val key = pressedKey ?: run {
                         autoEnterSession++
+                        releaseSoftKeyboardAfter(600L)
                         return@postDelayed
                     }
                     val retap = retapSame(
@@ -1997,6 +2060,7 @@ class InputAccessibilityService : AccessibilityService() {
                         RetapOutcome.WAIT_COOLDOWN -> Unit
                         RetapOutcome.ABORT_AVOID_CANCEL -> {
                             autoEnterSession++
+                            releaseSoftKeyboardAfter(600L)
                             return@postDelayed
                         }
                     }
@@ -2211,7 +2275,9 @@ class InputAccessibilityService : AccessibilityService() {
         // IME の実行キー（ACTION_IME_ENTER）は true を返すのに実際には送信されない
         // アプリがある（Claude で確認・2026-08-14）。当てにせず、送信ボタンを押しに行く。
         // 位置だけで推測するボタンと IME_ENTER は最後の1回だけ使う（音声モードやモデル選択を押す事故の防止）
-        val btn = findSendButton(root, focus, before, allowGuess = last)
+        val inputBox = resolveInputBox(root, focus)
+        val hasStop = hasNearbyStopOrCancelButton(root, inputBox)
+        val btn = findSendButton(root, focus, before, allowGuess = last && !hasStop)
         if (btn == null) {
             diag("attempt=$attempt send button not found")
             if (!last) return null
@@ -2425,7 +2491,6 @@ class InputAccessibilityService : AccessibilityService() {
         // 画面のどこかの入力欄に入れると、触っていない検索欄に入る事故になる
         val n = searchByBounds(root, bounds) ?: searchNear(root, bounds) ?: return null
         if (GeminiHost.isBrowserAddressBar(n)) return null
-        n.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         Log.d(TAG, "recovered last input in $pkg")
         return n
     }
