@@ -1312,15 +1312,17 @@ class InputAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // 音量アップ（吐き出し）
+        // 音量アップ（吐き出し）：自作ブラウザー本体（WebAPK・除外サイトは除く）の前面画面だけを PC Helium へ飛ばす
         if (recording) return false
         if (volUpEaten && e.repeatCount > 0) return true
         if (!canTriggerTabBridge()) return false
         if (e.repeatCount == 0) {
             val root = findAppRoot()
             val isOwnBrowser = root?.packageName?.toString() == TabBridge.OWN_BROWSER_PKG
-            val fallbackUrl = if (isOwnBrowser) readOwnBrowserUrlBar(root) else null
-            TabBridge.pushToPc(this, fallbackUrl, isOwnBrowser)
+            val urlBarText = if (isOwnBrowser) readOwnBrowserUrlBar(root) else null
+            if (isOwnBrowser && urlBarText != null && !TabBridge.isExcludedPushUrl(urlBarText)) {
+                TabBridge.pushToPc(this, urlBarText, true)
+            }
         }
         volUpEaten = true
         return true
