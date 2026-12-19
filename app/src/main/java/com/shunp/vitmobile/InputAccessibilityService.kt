@@ -1262,39 +1262,91 @@ class InputAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 録音中の音量ダウン1回押しで取り消す。
-     * 録音中だけイベントを消費するので、音量は変わらない。録音していない時は普通に音量が変わる。
+     * 録音中の音量ダウン1回押しで取り消す（最優先）。
+     * 非録音中・画面オン・ロック解除中・TabBridge 設定済みの時は：
+     * - 音量＋（吐き出し）：スマホの自作ブラウザーの画面を PC Helium の新タブで開く
+     * - 音量－（吸い込み）：PC Helium の最前面タブをスマホの自作ブラウザーで開く
      */
     override fun onKeyEvent(event: android.view.KeyEvent?): Boolean {
         val e = event ?: return false
-        if (e.keyCode != android.view.KeyEvent.KEYCODE_VOLUME_DOWN) return false
-        // 押した時に録音中なら、離した時も消費する（片方だけ渡すと音量が変わることがある）
+        val code = e.keyCode
+        if (code != android.view.KeyEvent.KEYCODE_VOLUME_DOWN &&
+            code != android.view.KeyEvent.KEYCODE_VOLUME_UP
+        ) {
+            return false
+        }
+        val isDownKey = code == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
         if (e.action == android.view.KeyEvent.ACTION_UP) {
-            val eat = volDownEaten
-            volDownEaten = false
-            return eat
+            return if (isDownKey) {
+                val eat = volDownEaten
+                volDownEaten = false
+                eat
+            } else {
+                val eat = volUpEaten
+                volUpEaten = false
+                eat
+            }
         }
         if (e.action != android.view.KeyEvent.ACTION_DOWN) return false
-        // 録音中は設定に関係なく「取り消し」に使う（ジェスチャー枠を消費しない取り消し手段）
-        // 音量キーでの「起動」は廃止。録音中の取り消しだけ受ける（2026-08-14）
+
         val recording = OverlayService.isRecordingNow
-        // 取り消した後も、同じ押し続けの間は音量を変えない
-        if (!recording && !(volDownEaten && e.repeatCount > 0)) return false
-        // 録音中の音量下キーは取り消し専用にして、音量は変えない（イベントを消費する）。
-        // 音量が変わらないので2回押しは要らず、1回で取り消す（2026-11-05 駿平さん）。押し続けの繰り返しは無視
-        if (e.repeatCount == 0) {
-            try {
-                startForegroundService(
-                    Intent(this, OverlayService::class.java)
-                        .setAction(OverlayService.ACTION_CANCEL)
-                )
-            } catch (_: Exception) {}
+        if (isDownKey) {
+            // 録音中は設定に関係なく「取り消し」専用
+            if (recording || (volDownEaten && e.repeatCount > 0)) {
+                if (e.repeatCount == 0) {
+                    try {
+                        startForegroundService(
+                            Intent(this, OverlayService::class.java)
+                                .setAction(OverlayService.ACTION_CANCEL)
+                        )
+                    } catch (_: Exception) {}
+                }
+                volDownEaten = true
+                return true
+            }
+            if (!canTriggerTabBridge()) return false
+            if (e.repeatCount == 0) {
+                TabBridge.pullFromPc(this)
+            }
+            volDownEaten = true
+            return true
         }
-        volDownEaten = true
+
+        // 音量アップ（吐き出し）
+        if (recording) return false
+        if (volUpEaten && e.repeatCount > 0) return true
+        if (!canTriggerTabBridge()) return false
+        if (e.repeatCount == 0) {
+            val root = findAppRoot()
+            val isOwnBrowser = root?.packageName?.toString() == TabBridge.OWN_BROWSER_PKG
+            val fallbackUrl = if (isOwnBrowser) readOwnBrowserUrlBar(root) else null
+            TabBridge.pushToPc(this, fallbackUrl, isOwnBrowser)
+        }
+        volUpEaten = true
         return true
     }
 
+    private fun canTriggerTabBridge(): Boolean {
+        if (!TabBridge.isConfigured(this)) return false
+        val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm != null && !pm.isInteractive) return false
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+        if (km != null && km.isKeyguardLocked) return false
+        return true
+    }
+
+    private fun readOwnBrowserUrlBar(root: AccessibilityNodeInfo?): String? {
+        if (root == null) return null
+        return try {
+            val list = root.findAccessibilityNodeInfosByViewId("${TabBridge.OWN_BROWSER_PKG}:id/url_bar")
+            list.firstOrNull()?.text?.toString()?.trim()?.ifEmpty { null }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private var volDownEaten = false
+    private var volUpEaten = false
 
     private val handler by lazy { android.os.Handler(mainLooper) }
 
