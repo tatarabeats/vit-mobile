@@ -1930,7 +1930,12 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private data class Spot(val key: String, val enabled: Boolean)
 
-    private data class SendHit(val key: String, val rect: Rect?, val isBrowser: Boolean)
+    private data class SendHit(
+        val key: String,
+        val rect: Rect?,
+        val isBrowser: Boolean,
+        val viaActionClick: Boolean = false
+    )
 
     private enum class RetapOutcome { RETAPPED, WAIT_COOLDOWN, ABORT_AVOID_CANCEL }
 
@@ -2017,6 +2022,7 @@ class InputAccessibilityService : AccessibilityService() {
         var lastTapRect: Rect? = null
         var retapCount = 0
         var actedIsBrowser = false
+        var actedViaClickOnly = false
         for ((i, d) in delays.withIndex()) {
             handler.postDelayed({
                 if (session != autoEnterSession) return@postDelayed
@@ -2049,11 +2055,32 @@ class InputAccessibilityService : AccessibilityService() {
                         releaseSoftKeyboardAfter(600L)
                         return@postDelayed
                     }
-                    // 一度押しても文字が残っている＝クリック反映待ち、またはキーボード変動による空振り。
-                    // ブラウザーで同座標なら送信直後の「キャンセル」誤タップを防ぐため即終了する
+                    // 一度押しても文字が残っている＝クリック反映待ち、またはクリック無視/キーボード変動による空振り。
                     val key = pressedKey ?: run {
                         autoEnterSession++
                         releaseSoftKeyboardAfter(600L)
+                        return@postDelayed
+                    }
+                    if (actedIsBrowser && actedViaClickOnly) {
+                        val elapsed = android.os.SystemClock.uptimeMillis() - lastTapAtMs
+                        if (elapsed < 750L) {
+                            diag("attempt=$i wait after node click elapsed=${elapsed}ms")
+                            return@postDelayed
+                        }
+                        val esc = escalateClickToGesture(key, i, root)
+                        when (esc.outcome) {
+                            RetapOutcome.RETAPPED -> {
+                                actedViaClickOnly = false
+                                lastTapAtMs = esc.tappedAtMs
+                                lastTapRect = esc.tappedRect
+                            }
+                            RetapOutcome.WAIT_COOLDOWN -> Unit
+                            RetapOutcome.ABORT_AVOID_CANCEL -> {
+                                autoEnterSession++
+                                releaseSoftKeyboardAfter(600L)
+                                return@postDelayed
+                            }
+                        }
                         return@postDelayed
                     }
                     val retap = retapSame(
@@ -2087,6 +2114,7 @@ class InputAccessibilityService : AccessibilityService() {
                     lastTapAtMs = android.os.SystemClock.uptimeMillis()
                     lastTapRect = hit.rect?.let { Rect(it) }
                     actedIsBrowser = hit.isBrowser
+                    actedViaClickOnly = hit.viaActionClick
                 }
             }, d)
         }
@@ -2154,6 +2182,51 @@ class InputAccessibilityService : AccessibilityService() {
             }
         } catch (_: Exception) {}
         return false
+    }
+
+    /** ブラウザーで最初の ACTION_CLICK が無視された場合のみ、750ms 以上待ってから1回だけ実タップへ切り替える */
+    private fun escalateClickToGesture(
+        key: String,
+        attempt: Int,
+        root: AccessibilityNodeInfo?
+    ): RetapResult {
+        if (root == null) return RetapResult(RetapOutcome.WAIT_COOLDOWN)
+        var hit: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || hit != null) return
+            if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key) {
+                val rr = Rect()
+                n.getBoundsInScreen(rr)
+                if (rr.width() > 0 && rr.height() > 0) {
+                    hit = n
+                    return
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        val b = hit ?: run {
+            diag("attempt=$attempt escalate: same button gone")
+            return RetapResult(RetapOutcome.WAIT_COOLDOWN)
+        }
+        val r = Rect()
+        b.getBoundsInScreen(r)
+        if (hasBadLabel(b) || !hasSubtreeLabelMatch(b, 0, SendButtonMatcher::isSendLabel)) {
+            diag("attempt=$attempt escalate skip (bad or non-send label) rect=$r")
+            return RetapResult(RetapOutcome.ABORT_AVOID_CANCEL)
+        }
+        val ime = imeTop()
+        if (ime > 0 && r.centerY() >= ime) {
+            diag("attempt=$attempt escalate skip behind ime rect=$r ime=$ime")
+            return RetapResult(RetapOutcome.WAIT_COOLDOWN)
+        }
+        val ok = tapAt(r.exactCenterX(), r.exactCenterY())
+        diag("attempt=$attempt escalate click->gesture tap=$ok rect=$r")
+        return if (ok) {
+            RetapResult(RetapOutcome.RETAPPED, tappedRect = Rect(r), tappedAtMs = android.os.SystemClock.uptimeMillis())
+        } else {
+            RetapResult(RetapOutcome.WAIT_COOLDOWN)
+        }
     }
 
     /** 押したボタンと同じ名前のボタンを探して安全条件を満たす時だけタップし直す */
@@ -2318,10 +2391,15 @@ class InputAccessibilityService : AccessibilityService() {
                 diag("attempt=$attempt skip behind ime rect=$r ime=$ime")
                 return null
             }
-            // ブラウザー内 Web ボタンは ACTION_CLICK を無視することが多いため、先に実タップを試す
+            // 「クリップボードから貼り付けました」トースト等で座標タップが吸われる事故を防ぐため、
+            // まず DOM 直接クリック (ACTION_CLICK) を試し、反応が無いサイトだけ 750ms 後に実タップへ昇格する
+            if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                diag("attempt=$attempt node click(browser) ok rect=$r desc=${btn.contentDescription}")
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true)
+            }
             if (tapAt(r.exactCenterX(), r.exactCenterY())) {
                 diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
-                return SendHit(spotKey(btn), Rect(r), true)
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false)
             }
         }
 
