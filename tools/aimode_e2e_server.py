@@ -194,7 +194,9 @@ function renderAntigravity(busy) {
     const syncAgSend = () => {
       rightBtn.disabled = !(composerActivated && ta.value.trim().length > 0);
     };
-    ta.addEventListener('click', () => { composerActivated = true; syncAgSend(); });
+    const activateComposer = () => { composerActivated = true; syncAgSend(); };
+    ta.addEventListener('click', activateComposer);
+    ta.addEventListener('focus', activateComposer);
     ta.addEventListener('input', syncAgSend);
     ta.addEventListener('paste', () => setTimeout(syncAgSend, 10));
     rightBtn.onclick = () => {
