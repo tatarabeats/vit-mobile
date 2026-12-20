@@ -2023,6 +2023,7 @@ class InputAccessibilityService : AccessibilityService() {
         var retapCount = 0
         var actedIsBrowser = false
         var actedViaClickOnly = false
+        var triedFallbackClick = false
         for ((i, d) in delays.withIndex()) {
             handler.postDelayed({
                 if (session != autoEnterSession) return@postDelayed
@@ -2100,6 +2101,17 @@ class InputAccessibilityService : AccessibilityService() {
                         }
                         RetapOutcome.WAIT_COOLDOWN -> Unit
                         RetapOutcome.ABORT_AVOID_CANCEL -> {
+                            if (actedIsBrowser && !actedViaClickOnly && !triedFallbackClick) {
+                                val elapsed = android.os.SystemClock.uptimeMillis() - lastTapAtMs
+                                if (elapsed < 600L) {
+                                    diag("attempt=$i wait before fallback node click elapsed=${elapsed}ms")
+                                    return@postDelayed
+                                }
+                                if (fallbackNodeClick(key, i, root)) {
+                                    triedFallbackClick = true
+                                    return@postDelayed
+                                }
+                            }
                             autoEnterSession++
                             releaseSoftKeyboardAfter(600L)
                             return@postDelayed
@@ -2182,6 +2194,36 @@ class InputAccessibilityService : AccessibilityService() {
             }
         } catch (_: Exception) {}
         return false
+    }
+
+    /** 実タップ後に「貼り付けました」トースト等で吸われた場合のみ、600ms 待機後に1回だけ DOM ACTION_CLICK を試す */
+    private fun fallbackNodeClick(
+        key: String,
+        attempt: Int,
+        root: AccessibilityNodeInfo?
+    ): Boolean {
+        if (root == null) return false
+        var hit: AccessibilityNodeInfo? = null
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null || hit != null) return
+            if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key) {
+                val rr = Rect()
+                n.getBoundsInScreen(rr)
+                if (rr.width() > 0 && rr.height() > 0) {
+                    hit = n
+                    return
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+        val b = hit ?: return false
+        if (hasBadLabel(b) || !hasSubtreeLabelMatch(b, 0, SendButtonMatcher::isSendLabel)) {
+            return false
+        }
+        val ok = b.isEnabled && b.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        diag("attempt=$attempt fallback gesture->node click=$ok")
+        return ok
     }
 
     /** ブラウザーで最初の ACTION_CLICK が無視された場合のみ、750ms 以上待ってから1回だけ実タップへ切り替える */
