@@ -1807,7 +1807,7 @@ class InputAccessibilityService : AccessibilityService() {
         // Stage 0: 未フォーカスなら SHOW_MODE_HIDDEN 下でクリック＋フォーカス初期化後に貼付け（WebUI 送信ボタン活性漏れ防止）
         fun startStage0() {
             val ok0 = attemptPaste(lastNode)
-            val delays0 = if (ok0) listOf(80L, 100L, 140L, 180L) else listOf(80L)
+            val delays0 = if (ok0) listOf(35L, 55L, 85L, 120L, 180L) else listOf(60L)
             pollLanded(delays0, 0, { finishSuccess(it, "0") }, { runStage1() })
         }
 
@@ -1818,7 +1818,7 @@ class InputAccessibilityService : AccessibilityService() {
                 if (appChangedAbort()) return@postDelayed
                 lastNode = resolveBrowserInput(lastNode)
                 startStage0()
-            }, 110)
+            }, 75)
         } else {
             startStage0()
         }
@@ -2014,8 +2014,8 @@ class InputAccessibilityService : AccessibilityService() {
         suppressSoftKeyboardForInsert(3500L)
         val probe = inserted.trim().take(12)
         val session = ++autoEnterSession
-        // 1回目を早める（押せなければ 140ms 以降で安全条件を満たす時のみ押し直す）
-        val delays = listOf(45L, 140L, 300L, 650L, 1200L, 2000L, 3000L)
+        // 1回目を即座に試す（実タップ優先で ~25ms で送信。押せなければ後続で安全確認・復旧）
+        val delays = listOf(25L, 120L, 280L, 550L, 950L, 1500L, 2400L)
         var acted = false
         var pressedKey: String? = null
         var lastTapAtMs = 0L
@@ -2391,15 +2391,17 @@ class InputAccessibilityService : AccessibilityService() {
                 diag("attempt=$attempt skip behind ime rect=$r ime=$ime")
                 return null
             }
-            // 「クリップボードから貼り付けました」トースト等で座標タップが吸われる事故を防ぐため、
-            // まず DOM 直接クリック (ACTION_CLICK) を試し、反応が無いサイトだけ 750ms 後に実タップへ昇格する
+            // 実利用（Antigravity / AI モード）では ACTION_CLICK を無視する Web ボタンが多いため、
+            // 最速化のため実タップを先に試す。中央上寄りに「貼り付けました」トーストが重なる場合を避け右下寄り(60%,62%)を叩く
+            val tapX = r.left + r.width() * 0.60f
+            val tapY = r.top + r.height() * 0.62f
+            if (tapAt(tapX, tapY)) {
+                diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false)
+            }
             if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 diag("attempt=$attempt node click(browser) ok rect=$r desc=${btn.contentDescription}")
                 return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true)
-            }
-            if (tapAt(r.exactCenterX(), r.exactCenterY())) {
-                diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false)
             }
         }
 
