@@ -143,7 +143,16 @@ function renderExpanded(isTall) {
 
 function renderAntigravity(busy) {
   const main = document.querySelector('.main');
-  main.insertAdjacentHTML('afterbegin', '<div class="card"><div>Antigravity</div><div>Select model, current: Gemini</div><div>Where the agent runs</div><button style="width:220px;text-align:left;" onclick="badClick(\'left_pill\')">提案チップテスト</button></div>');
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = '<div>Antigravity</div><div>Select model, current: Gemini</div><div>Where the agent runs</div>';
+  const chip = document.createElement('button');
+  chip.style.width = '220px';
+  chip.style.textAlign = 'left';
+  chip.textContent = '提案チップテスト';
+  chip.onclick = () => badClick('left_pill');
+  card.appendChild(chip);
+  main.prepend(card);
   const wrap = document.getElementById('composer');
   wrap.innerHTML = '';
   const ta = document.createElement('textarea');
