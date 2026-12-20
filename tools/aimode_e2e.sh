@@ -140,6 +140,10 @@ echo "---- autosend.log ----"
 cat autosend.log || true
 grep -q "softKb: hidden" autosend.log
 grep -q "softKb: restored auto" autosend.log
+if grep -q "fallback ime_enter" autosend.log; then
+  echo "FAILED: browser should never fallback to ime_enter (causes newline only)"
+  exit 1
+fi
 
 echo "---- VIT_ACC ----"
 adb logcat -d -s VIT_ACC:D | tail -n 80 || true

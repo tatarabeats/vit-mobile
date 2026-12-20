@@ -1804,10 +1804,24 @@ class InputAccessibilityService : AccessibilityService() {
             }, 160)
         }
 
-        // Stage 0: 即時 FOCUS + ACTION_PASTE、最大 500ms まで遅延反映を確認
-        val ok0 = attemptPaste(lastNode)
-        val delays0 = if (ok0) listOf(80L, 100L, 140L, 180L) else listOf(80L)
-        pollLanded(delays0, 0, { finishSuccess(it, "0") }, { runStage1() })
+        // Stage 0: 未フォーカスなら SHOW_MODE_HIDDEN 下でクリック＋フォーカス初期化後に貼付け（WebUI 送信ボタン活性漏れ防止）
+        fun startStage0() {
+            val ok0 = attemptPaste(lastNode)
+            val delays0 = if (ok0) listOf(80L, 100L, 140L, 180L) else listOf(80L)
+            pollLanded(delays0, 0, { finishSuccess(it, "0") }, { runStage1() })
+        }
+
+        if (!lastNode.isFocused) {
+            lastNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            lastNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            handler.postDelayed({
+                if (appChangedAbort()) return@postDelayed
+                lastNode = resolveBrowserInput(lastNode)
+                startStage0()
+            }, 110)
+        } else {
+            startStage0()
+        }
     }
 
     private fun scheduleClipRestore(backup: android.content.ClipData?, gen: Long, delayMs: Long) {
@@ -2282,7 +2296,8 @@ class InputAccessibilityService : AccessibilityService() {
             diag("attempt=$attempt send button not found")
             if (!last) return null
             dumpCandidates(root)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // ブラウザーの複数行入力欄に IME_ENTER を送ると送信されず改行(\n)だけ入るため、ネイティブアプリのみ許可する
+            if (!isBrowser && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     if (focus.performAction(
                             AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id

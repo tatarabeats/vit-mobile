@@ -187,13 +187,22 @@ function renderAntigravity(busy) {
     rightBtn.textContent = 'Stop';
     rightBtn.onclick = () => badClick('stop');
   } else {
+    let composerActivated = false;
     rightBtn.setAttribute('aria-label', 'Send message');
     rightBtn.textContent = 'Send';
+    rightBtn.disabled = true;
+    const syncAgSend = () => {
+      rightBtn.disabled = !(composerActivated && ta.value.trim().length > 0);
+    };
+    ta.addEventListener('click', () => { composerActivated = true; syncAgSend(); });
+    ta.addEventListener('input', syncAgSend);
+    ta.addEventListener('paste', () => setTimeout(syncAgSend, 10));
     rightBtn.onclick = () => {
       const val = ta.value;
       document.getElementById('status').textContent = 'SUBMITTED:' + val;
       sendEvent('submitted', { text: val });
       ta.value = '';
+      syncAgSend();
     };
   }
 
