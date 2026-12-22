@@ -67,6 +67,7 @@ class VoiceRecorder(private val ctx: Context) {
         private val GROQ_MODEL_NAMES = GROQ_MODELS.map { it.first }
         internal const val PC_STT_URL = "https://node.tail4ef692.ts.net/vit-stt"
         internal const val PC_CLIP_URL = "https://node.tail4ef692.ts.net/vit-stt/clip"
+        internal const val PC_AGY_SENT_URL = "https://node.tail4ef692.ts.net/vit-stt/agy-sent"
         internal val pcSttClient: OkHttpClient get() = PcSttNetwork.client
         @Volatile
         private var pcSttDownUntilMs = 0L

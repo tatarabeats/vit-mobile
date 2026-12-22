@@ -2071,6 +2071,66 @@ class InputAccessibilityService : AccessibilityService() {
         var actedViaClickOnly = false
         var triedFallbackClick = false
         var hadStopBeforeSend = false
+        var nudgedDisabledComposer = false
+        var disabledWaitStartedMs = 0L
+        val isAntigravity = asApp == GeminiHost.ANTIGRAVITY
+
+        fun startDisabledPoll(elapsed: Long) {
+            if (session != autoEnterSession) return
+            val nowPkg = currentPackage()
+            if (nowPkg != null && !nowPkg.equals(pkg, ignoreCase = true)) {
+                diag("disabled-wait abort: app changed $pkg -> $nowPkg")
+                releaseSoftKeyboardAfter(300L)
+                return
+            }
+            if (probe.isNotEmpty() && inputTextState(node, probe) == InputState.CLEARED) {
+                diag("disabled-wait stopped (input cleared) pkg=$pkg")
+                releaseSoftKeyboardAfter(600L)
+                return
+            }
+            val hit = trySend(node, before, 99, last = false)
+            if (hit != null) {
+                diag("disabled-wait send enabled after ${elapsed}ms pkg=$pkg")
+                acted = true
+                pressedKey = hit.key.ifEmpty { null }
+                lastTapAtMs = android.os.SystemClock.uptimeMillis()
+                lastTapRect = hit.rect?.let { Rect(it) }
+                actedIsBrowser = hit.isBrowser
+                actedViaClickOnly = hit.viaActionClick
+                hadStopBeforeSend = hit.hadStopBeforeSend
+                // 送信後の完了確認を続けて行う
+                val postDelays = listOf(150L, 450L, 950L, 1600L)
+                for ((pi, pd) in postDelays.withIndex()) {
+                    handler.postDelayed({
+                        if (session != autoEnterSession) return@postDelayed
+                        val pPkg = currentPackage()
+                        if (pPkg != null && !pPkg.equals(pkg, ignoreCase = true)) return@postDelayed
+                        if (probe.isNotEmpty() && inputTextState(node, probe) == InputState.CLEARED) {
+                            diag("disabled-wait sent (input cleared) pkg=$pkg")
+                            if (isAntigravity) scheduleAntigravityPostSubmitGuard(node, inserted, pkg, session)
+                            else autoEnterSession++
+                            releaseSoftKeyboardAfter(600L)
+                            return@postDelayed
+                        }
+                        if (pi == postDelays.lastIndex) {
+                            diag("disabled-wait post-send unconfirmed pkg=$pkg")
+                            releaseSoftKeyboardAfter(600L)
+                        }
+                    }, pd)
+                }
+                return
+            }
+            val root = findAppRoot()
+            val inputBox = resolveInputBox(root, node)
+            if (!hasDisabledSendButton(root, inputBox) || elapsed >= 10_000L) {
+                diag("disabled-wait gave up after ${elapsed}ms pkg=$pkg")
+                releaseSoftKeyboardAfter(600L)
+                return
+            }
+            suppressSoftKeyboardForInsert(1500L)
+            handler.postDelayed({ startDisabledPoll(elapsed + 400L) }, 400L)
+        }
+
         for ((i, d) in delays.withIndex()) {
             handler.postDelayed({
                 if (session != autoEnterSession) return@postDelayed
@@ -2082,13 +2142,29 @@ class InputAccessibilityService : AccessibilityService() {
                     releaseSoftKeyboardAfter(300L)
                     return@postDelayed
                 }
-                if (acted && probe.isNotEmpty() && !inputStillHas(node, probe)) {
+                if (acted && probe.isNotEmpty() && inputTextState(node, probe) == InputState.CLEARED) {
                     diag("attempt=$i sent (input cleared) pkg=$pkg")
-                    autoEnterSession++
+                    if (isAntigravity) {
+                        scheduleAntigravityPostSubmitGuard(node, inserted, pkg, session)
+                    } else {
+                        autoEnterSession++
+                    }
                     releaseSoftKeyboardAfter(600L)
                     return@postDelayed
                 }
                 if (i == delays.lastIndex) {
+                    val root = findAppRoot()
+                    val inputBox = resolveInputBox(root, node)
+                    // スレッド読み込み中で Send message が enabled=false のままの時は最大 10 秒まで待機して自動送信する
+                    if (!acted && isAntigravity && hasDisabledSendButton(root, inputBox) &&
+                        (probe.isEmpty() || inputTextState(node, probe) != InputState.CLEARED)
+                    ) {
+                        diag("attempt=$i send button still disabled; extending wait up to 10s pkg=$pkg")
+                        disabledWaitStartedMs = android.os.SystemClock.uptimeMillis()
+                        suppressSoftKeyboardForInsert(2500L)
+                        handler.postDelayed({ startDisabledPoll(400L) }, 400L)
+                        return@postDelayed
+                    }
                     // 最後は確認だけ
                     diag("attempt=$i gave up pkg=$pkg")
                     releaseSoftKeyboardAfter(600L)
@@ -2101,7 +2177,11 @@ class InputAccessibilityService : AccessibilityService() {
                     // ボタン存在だけでは送信成功と誤認せず、入力欄の消去または安全な再クリックを待つ
                     if (!hadStopBeforeSend && hasNearbyStopOrCancelButton(root, inputBox)) {
                         diag("attempt=$i sent (stop/cancel button appeared) pkg=$pkg")
-                        autoEnterSession++
+                        if (isAntigravity) {
+                            scheduleAntigravityPostSubmitGuard(node, inserted, pkg, session)
+                        } else {
+                            autoEnterSession++
+                        }
                         releaseSoftKeyboardAfter(600L)
                         return@postDelayed
                     }
@@ -2177,6 +2257,17 @@ class InputAccessibilityService : AccessibilityService() {
                     actedIsBrowser = hit.isBrowser
                     actedViaClickOnly = hit.viaActionClick
                     hadStopBeforeSend = hit.hadStopBeforeSend
+                } else if (!nudgedDisabledComposer && isAntigravity && i >= 2) {
+                    val root = findAppRoot()
+                    val inputBox = resolveInputBox(root, node)
+                    if (hasDisabledSendButton(root, inputBox)) {
+                        nudgedDisabledComposer = true
+                        val target = refreshed(node)
+                        suppressSoftKeyboardForInsert(2000L)
+                        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                        diag("attempt=$i nudged composer for disabled send button")
+                    }
                 }
             }, d)
         }
@@ -2185,10 +2276,110 @@ class InputAccessibilityService : AccessibilityService() {
     private var autoEnterSession = 0
     private var debugDryRun = false
 
-    /** 入力欄にまだ挿入した文字が残っているか（残っていれば未送信） */
-    private fun inputStillHas(fallback: AccessibilityNodeInfo, probe: String): Boolean {
+    private enum class InputState { STILL_HAS, CLEARED, UNKNOWN }
+
+    /** 入力欄の現在テキストを取得する。ノードが一時的に null なら画面最下部の入力欄から読み直す。 */
+    private fun currentComposerText(fallback: AccessibilityNodeInfo): String? {
         val n = refreshed(fallback)
-        return n.text?.toString()?.contains(probe) == true
+        n.text?.toString()?.let { return it }
+        val root = findAppRoot() ?: return null
+        return bottomInput(root)?.text?.toString()
+    }
+
+    /** 入力欄にまだ挿入した文字が残っているか。null（遷移中/再描画中）を誤って「消去済み」と判定しない。 */
+    private fun inputTextState(fallback: AccessibilityNodeInfo, probe: String): InputState {
+        val txt = currentComposerText(fallback) ?: return InputState.UNKNOWN
+        val normProbe = normalizeSpaces(probe)
+        if (normProbe.isEmpty()) return InputState.CLEARED
+        return if (normalizeSpaces(txt).contains(normProbe)) InputState.STILL_HAS else InputState.CLEARED
+    }
+
+    /** 入力欄の近傍に「送信」ラベルはあるが enabled=false のボタンが出ているか（読み込み中・未活性判定） */
+    private fun hasDisabledSendButton(
+        root: AccessibilityNodeInfo?,
+        inputBounds: SendButtonMatcher.Box?
+    ): Boolean {
+        if (root == null) return false
+        val density = resources.displayMetrics.density
+        val screenH = resources.displayMetrics.heightPixels
+        val topBand = (density * 48f).toInt()
+        val bottomBand = (density * 140f).toInt()
+        val hasInput = inputBounds != null && !inputBounds.isEmpty
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        try {
+            while (stack.isNotEmpty() && seen < 4000) {
+                val n = stack.removeLast()
+                seen++
+                if (n.isVisibleToUser && !n.isEnabled && !n.isEditable &&
+                    SendButtonMatcher.isSendLabel(nodeLabel(n))
+                ) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 0 && r.height() > 0) {
+                        val inBand = if (hasInput) {
+                            val ib = inputBounds!!
+                            r.centerY() in (ib.top - topBand)..(ib.bottom + bottomBand)
+                        } else {
+                            r.centerY() > screenH / 2
+                        }
+                        if (inBand) return true
+                    }
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
+            }
+        } catch (_: Exception) {}
+        return false
+    }
+
+    /** 送信済みと判定した直後に、同じ文章が入力欄へ残った・戻った場合だけ安全に処理する。 */
+    private fun scheduleAntigravityPostSubmitGuard(
+        node: AccessibilityNodeInfo,
+        inserted: String,
+        pkg: String?,
+        session: Int
+    ) {
+        val guardDelays = listOf(650L, 1700L)
+        var retriedUnsent = false
+        for (gd in guardDelays) {
+            handler.postDelayed({
+                if (session != autoEnterSession) return@postDelayed
+                val nowPkg = currentPackage()
+                if (nowPkg != null && pkg != null && !nowPkg.equals(pkg, ignoreCase = true)) return@postDelayed
+                val cur = currentComposerText(node) ?: return@postDelayed
+                if (!AntigravitySentGuard.sameNormalized(cur, inserted)) return@postDelayed
+                // バックグラウンドで PC 側の transcript.jsonl 記録を照会（未確認なら絶対に消さない）
+                Thread {
+                    val confirmed = AntigravitySentGuard.checkSentViaPc(this, inserted, maxAgeSec = 25)
+                    handler.post {
+                        if (session != autoEnterSession) return@post
+                        val pkgAfter = currentPackage()
+                        if (pkgAfter != null && pkg != null && !pkgAfter.equals(pkg, ignoreCase = true)) return@post
+                        val curAfter = currentComposerText(node) ?: return@post
+                        if (!AntigravitySentGuard.sameNormalized(curAfter, inserted)) return@post
+                        if (AntigravitySentGuard.shouldClearDuplicate(curAfter, inserted, confirmed)) {
+                            val target = findFocusedInput()?.takeIf { !GeminiHost.isBrowserAddressBar(it) }
+                                ?: findAppRoot()?.let { bottomInput(it) }
+                                ?: refreshed(node)
+                            val b = Bundle()
+                            b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                            val ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)
+                            diag("antigravity: cleared stale duplicate text after submit ok=$ok")
+                        } else {
+                            diag("antigravity: text reappeared (not confirmed sent; kept)")
+                            if (!retriedUnsent) {
+                                retriedUnsent = true
+                                val hit = trySend(node, emptyList(), 88, last = false)
+                                if (hit != null) {
+                                    diag("antigravity: retried send for unconfirmed reappeared text")
+                                }
+                            }
+                        }
+                    }
+                }.start()
+            }, gd)
+        }
     }
 
     private fun resolveInputBox(root: AccessibilityNodeInfo?, fallback: AccessibilityNodeInfo): SendButtonMatcher.Box? {
