@@ -51,7 +51,13 @@ object GeminiHost {
             screenMarks = listOf("GrokNativeChat")),
         Rule(BROWSERS, ANTIGRAVITY,
             nodeMarks = listOf("Message input", "Send message"),
-            screenMarks = listOf("Antigravity", "Select model, current", "Where the agent runs"),
+            screenMarks = listOf(
+                "Antigravity",
+                "Select model, current",
+                "Where the agent runs",
+                "Agent permissions preset",
+                "Cancel (Ctrl+D)"
+            ),
             byLabel = true, needBoth = true),
         // 自作の X アプリ（x.com の WebAPK、Brave の中）の Grok。上に「新しいチャット」、入力欄の下にモード
         // （「ファスト」「エキスパート」など）が並ぶ。2026-12-07 実機の画面で確かめた（駿平さん
@@ -108,13 +114,34 @@ object GeminiHost {
 
     fun isHost(pkg: String?): Boolean = RULES.any { it.hosts(pkg) }
 
-    /** node（入力欄、または画面の一番上）から読み替えた名前を返す */
-    fun appPackage(pkg: String?, node: AccessibilityNodeInfo?): String? {
-        if (node == null) return pkg
+    /** node（入力欄、または画面の一番上）から読み替えた名前を返す。
+     *  貼り付け直後のレイアウト変更中で node の親チェーンが不完全でも取りこぼさないよう、
+     *  1) 入力欄の近傍（最大5段上）を優先確認 → 2) node のルートを BFS 走査 → 3) fallbackRoot を BFS 走査する。 */
+    fun appPackage(
+        pkg: String?,
+        node: AccessibilityNodeInfo?,
+        fallbackRoot: AccessibilityNodeInfo? = null
+    ): String? {
+        if (node == null && fallbackRoot == null) return pkg
         val rules = RULES.filter { it.hosts(pkg) }
         if (rules.isEmpty()) return pkg
         val byLabel = rules.any { it.byLabel }
-        return mapPackage(pkg, ancestors(node, byLabel), screen(node, byLabel))
+
+        if (node != null) {
+            val anc = ancestors(node, byLabel).toList()
+            val local = localNeighborhood(node, byLabel)
+            if (local.isNotEmpty()) {
+                val hit = mapPackage(pkg, anc.asSequence(), local.asSequence())
+                if (hit != null && !hit.equals(pkg, ignoreCase = true)) return hit
+            }
+            val nodeHit = mapPackage(pkg, anc.asSequence(), screen(node, byLabel))
+            if (nodeHit != null && !nodeHit.equals(pkg, ignoreCase = true)) return nodeHit
+        }
+        if (fallbackRoot != null) {
+            val fbHit = mapPackage(pkg, ancestors(fallbackRoot, byLabel), screen(fallbackRoot, byLabel))
+            if (fbHit != null && !fbHit.equals(pkg, ignoreCase = true)) return fbHit
+        }
+        return pkg
     }
 
     private fun names(n: AccessibilityNodeInfo, byLabel: Boolean): List<String> {
@@ -139,18 +166,66 @@ object GeminiHost {
         }
     }
 
-    private fun screen(start: AccessibilityNodeInfo, byLabel: Boolean): Sequence<String> = sequence {
+    /** 入力欄のすぐ親〜数段上を浅く広く走査し、長い会話ツリーでもコンポーザー周辺ラベルを即回収する */
+    private fun localNeighborhood(start: AccessibilityNodeInfo, byLabel: Boolean): List<String> {
+        val parent = start.parent ?: return emptyList()
+        val out = ArrayList<String>(64)
+        val visited = HashSet<AccessibilityNodeInfo>()
+        var anchor: AccessibilityNodeInfo? = parent
+        var depth = 0
+        var total = 0
+        val maxTotal = 450
+        while (anchor != null && depth < 5 && total < maxTotal) {
+            val perLevel = 90 + depth * 15
+            var seen = 0
+            val queue = ArrayDeque<AccessibilityNodeInfo>()
+            queue.add(anchor)
+            while (queue.isNotEmpty() && seen < perLevel && total < maxTotal) {
+                val n = queue.removeFirst()
+                if (!visited.add(n)) continue
+                seen++
+                total++
+                out.addAll(names(n, byLabel))
+                for (i in 0 until n.childCount) {
+                    val c = n.getChild(i) ?: continue
+                    if (c !in visited) queue.add(c)
+                }
+            }
+            anchor = anchor.parent
+            depth++
+        }
+        return out
+    }
+
+    internal fun <T> collectBfs(
+        root: T,
+        limit: Int,
+        childrenOf: (T) -> Iterable<T>,
+        labelsOf: (T) -> Iterable<String>
+    ): Sequence<String> = sequence {
+        val queue = ArrayDeque<T>()
+        queue.add(root)
+        var seen = 0
+        while (queue.isNotEmpty() && seen < limit) {
+            val n = queue.removeFirst()
+            seen++
+            yieldAll(labelsOf(n))
+            for (c in childrenOf(n)) queue.add(c)
+        }
+    }
+
+    private fun screen(start: AccessibilityNodeInfo, byLabel: Boolean): Sequence<String> {
         var root: AccessibilityNodeInfo = start
         while (true) { root = root.parent ?: break }
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
-        var seen = 0
-        val limit = 3000
-        while (stack.isNotEmpty() && seen < limit) {
-            val n = stack.removeLast()
-            seen++
-            yieldAll(names(n, byLabel))
-            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
-        }
+        return collectBfs(
+            root = root,
+            limit = 6000,
+            childrenOf = { n ->
+                val list = ArrayList<AccessibilityNodeInfo>(n.childCount)
+                for (i in 0 until n.childCount) n.getChild(i)?.let { list.add(it) }
+                list
+            },
+            labelsOf = { n -> names(n, byLabel) }
+        )
     }
 }

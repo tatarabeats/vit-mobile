@@ -1934,7 +1934,8 @@ class InputAccessibilityService : AccessibilityService() {
         val key: String,
         val rect: Rect?,
         val isBrowser: Boolean,
-        val viaActionClick: Boolean = false
+        val viaActionClick: Boolean = false,
+        val hadStopBeforeSend: Boolean = false
     )
 
     private enum class RetapOutcome { RETAPPED, WAIT_COOLDOWN, ABORT_AVOID_CANCEL }
@@ -1980,20 +1981,40 @@ class InputAccessibilityService : AccessibilityService() {
         return out
     }
 
+    private fun resolveTargetApp(pkg: String?, node: AccessibilityNodeInfo): String? {
+        val root = findAppRoot()
+        val direct = GeminiHost.appPackage(pkg, node, root)
+        if (direct != null && !direct.equals(pkg, ignoreCase = true)) return direct
+        val focused = findFocusedInput()?.takeIf { !GeminiHost.isBrowserAddressBar(it) }
+        if (focused != null) {
+            val fromFocused = GeminiHost.appPackage(pkg, focused, root)
+            if (fromFocused != null && !fromFocused.equals(pkg, ignoreCase = true)) return fromFocused
+        }
+        return direct
+    }
+
     /**
      * 対象アプリなら挿入後に送信ボタンを押して送信まで済ませる。
      * 「押せた」ではなく「入力欄から文字が消えた」を成功とみなす。
      * 以前は1回目（250ms）で送信ボタンがまだ出ていないと、IME_ENTER が true を返すだけで
      * 送られず、そこで打ち切っていた。Claude で空振りしていたのはこれ（2026-10-06）。
      */
-    private fun maybeSendEnter(node: AccessibilityNodeInfo, inserted: String, before: List<Spot>) {
+    private fun maybeSendEnter(
+        node: AccessibilityNodeInfo,
+        inserted: String,
+        before: List<Spot>,
+        resolveRetry: Int = 0,
+        sessionId: Int = -1
+    ) {
         val pkg = node.packageName?.toString() ?: currentPackage()
         if (GeminiHost.isBrowserAddressBar(node)) {
             diag("auto enter: skip (address bar) pkg=$pkg")
             releaseSoftKeyboardAfter(600L)
             return
         }
-        val asApp = GeminiHost.appPackage(pkg, node)
+        val session = if (sessionId >= 0) sessionId else ++autoEnterSession
+        if (session != autoEnterSession) return
+        val asApp = resolveTargetApp(pkg, node)
         if (debugDryRun) {
             // 試験用（debug ビルドだけ）: 送らずに、送る対象と判定したかだけ残して入力欄を空に戻す
             debugDryRun = false
@@ -2007,13 +2028,31 @@ class InputAccessibilityService : AccessibilityService() {
             return
         }
         if (!Prefs.isAutoEnter(this, asApp)) {
-            Log.d(TAG, "auto enter: skip (not target) pkg=$pkg")
+            // ブラウザー内 WebAPK（Antigravity 等）は貼り付け直後に複数行へ広がる途中で
+            // 画面判定が一時的に外れることがあるため、短時間だけ再判定してから諦める。
+            val retryDelays = listOf(80L, 160L, 260L)
+            if (Prefs.isAutoEnterEnabled(this) && pkg in GeminiHost.BROWSERS && resolveRetry < retryDelays.size) {
+                suppressSoftKeyboardForInsert(3500L)
+                val waitMs = retryDelays[resolveRetry]
+                diag("resolve target retry=$resolveRetry pkg=$pkg wait=${waitMs}ms")
+                handler.postDelayed({
+                    if (session != autoEnterSession) return@postDelayed
+                    val nowPkg = currentPackage()
+                    if (nowPkg != null && !nowPkg.equals(pkg, ignoreCase = true)) {
+                        diag("resolve target abort: app changed $pkg -> $nowPkg")
+                        releaseSoftKeyboardAfter(300L)
+                        return@postDelayed
+                    }
+                    maybeSendEnter(refreshed(node), inserted, before, resolveRetry + 1, session)
+                }, waitMs)
+                return
+            }
+            diag("skip (not target) pkg=$pkg as=$asApp retry=$resolveRetry")
             releaseSoftKeyboardAfter(700L)
             return
         }
         suppressSoftKeyboardForInsert(3500L)
         val probe = inserted.trim().take(12)
-        val session = ++autoEnterSession
         // 1回目を即座に試す（実タップ優先で ~25ms で送信。押せなければ後続で安全確認・復旧）
         val delays = listOf(25L, 120L, 280L, 550L, 950L, 1500L, 2400L)
         var acted = false
@@ -2024,6 +2063,7 @@ class InputAccessibilityService : AccessibilityService() {
         var actedIsBrowser = false
         var actedViaClickOnly = false
         var triedFallbackClick = false
+        var hadStopBeforeSend = false
         for ((i, d) in delays.withIndex()) {
             handler.postDelayed({
                 if (session != autoEnterSession) return@postDelayed
@@ -2050,7 +2090,9 @@ class InputAccessibilityService : AccessibilityService() {
                 if (acted) {
                     val root = findAppRoot()
                     val inputBox = resolveInputBox(root, node)
-                    if (hasNearbyStopOrCancelButton(root, inputBox)) {
+                    // 送信前から既に停止/キャンセルボタンが出ていた場合（生成中の2・3連投）は
+                    // ボタン存在だけでは送信成功と誤認せず、入力欄の消去または安全な再クリックを待つ
+                    if (!hadStopBeforeSend && hasNearbyStopOrCancelButton(root, inputBox)) {
                         diag("attempt=$i sent (stop/cancel button appeared) pkg=$pkg")
                         autoEnterSession++
                         releaseSoftKeyboardAfter(600L)
@@ -2127,6 +2169,7 @@ class InputAccessibilityService : AccessibilityService() {
                     lastTapRect = hit.rect?.let { Rect(it) }
                     actedIsBrowser = hit.isBrowser
                     actedViaClickOnly = hit.viaActionClick
+                    hadStopBeforeSend = hit.hadStopBeforeSend
                 }
             }, d)
         }
@@ -2170,7 +2213,7 @@ class InputAccessibilityService : AccessibilityService() {
         stack.add(root)
         var seen = 0
         try {
-            while (stack.isNotEmpty() && seen < 1500) {
+            while (stack.isNotEmpty() && seen < 4000) {
                 val n = stack.removeLast()
                 seen++
                 if (n.isVisibleToUser && n.isEnabled && !n.isEditable &&
@@ -2419,7 +2462,7 @@ class InputAccessibilityService : AccessibilityService() {
                         )
                     ) {
                         diag("attempt=$attempt fallback ime_enter")
-                        return SendHit("", null, isBrowser)
+                        return SendHit("", null, isBrowser, hadStopBeforeSend = hasStop)
                     }
                 } catch (_: Exception) {}
             }
@@ -2439,25 +2482,25 @@ class InputAccessibilityService : AccessibilityService() {
             val tapY = r.top + r.height() * 0.62f
             if (tapAt(tapX, tapY)) {
                 diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false)
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false, hadStopBeforeSend = hasStop)
             }
             if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 diag("attempt=$attempt node click(browser) ok rect=$r desc=${btn.contentDescription}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true)
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true, hadStopBeforeSend = hasStop)
             }
         }
 
         // 2) ノードのクリック
         if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             diag("attempt=$attempt node click ok rect=$r desc=${btn.contentDescription}")
-            return SendHit(spotKey(btn), Rect(r), isBrowser)
+            return SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop)
         }
 
         // 3) 実際に指で触るのと同じタップ。
         //    Compose 製アプリは ACTION_CLICK を無視することがあるので、こちらが最後の手段
         val ok = tapAt(r.exactCenterX(), r.exactCenterY())
         diag("attempt=$attempt gesture tap=$ok rect=$r enabled=${btn.isEnabled}")
-        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser) else null
+        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop) else null
     }
 
     private fun tapAt(x: Float, y: Float): Boolean {
@@ -2568,7 +2611,7 @@ class InputAccessibilityService : AccessibilityService() {
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var seen = 0
-        while (stack.isNotEmpty() && seen < 1800) {
+        while (stack.isNotEmpty() && seen < 4000) {
             val n = stack.removeLast()
             seen++
             val r = Rect()

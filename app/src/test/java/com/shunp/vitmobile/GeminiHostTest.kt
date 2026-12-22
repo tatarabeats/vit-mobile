@@ -99,4 +99,41 @@ class GeminiHostTest {
         assertEquals(false, GeminiHost.isBrowserAddressBar(null, null))
         assertEquals(false, GeminiHost.isBrowserAddressBar("", "AI モードで質問する"))
     }
+
+    @Test fun antigravityBusyScreenMatches() {
+        // 生成中に Cancel (Ctrl+D) や Agent permissions preset が表示されている状態でも連続送信対象と判定する
+        assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave,
+            sequenceOf("Message input"),
+            sequenceOf("Agent permissions preset: Turbo", "Cancel (Ctrl+D)", "Send message")))
+        assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave,
+            emptySequence(),
+            sequenceOf("Message input", "Cancel (Ctrl+D)")))
+        // 印が片方だけでは他サイトで誤爆しない
+        assertEquals(brave, GeminiHost.mapPackage(brave,
+            emptySequence(),
+            sequenceOf("Cancel (Ctrl+D)", "Settings")))
+        assertEquals(brave, GeminiHost.mapPackage(brave,
+            emptySequence(),
+            sequenceOf("Agent permissions preset: Turbo")))
+    }
+
+    @Test fun bfsFindsHeaderAndComposerPastDeepConversationTree() {
+        data class FakeNode(val label: String, val children: List<FakeNode> = emptyList())
+        // 深い会話履歴ノード（3500個）を途中に挟んでも、浅い階層にあるヘッダーと入力欄の両方を拾えること
+        var deep = FakeNode("old message 3500")
+        for (i in 3499 downTo 1) deep = FakeNode("old message $i", listOf(deep))
+        val root = FakeNode("root", listOf(
+            FakeNode("Antigravity"),
+            deep,
+            FakeNode("composer", listOf(FakeNode("Message input"), FakeNode("Send message")))
+        ))
+        val labels = GeminiHost.collectBfs(root, 6000, { it.children }, { listOf(it.label) })
+        assertEquals(GeminiHost.ANTIGRAVITY, GeminiHost.mapPackage(brave, emptySequence(), labels))
+    }
+
+    @Test fun normalReaderPageInBrowserStaysBrowser() {
+        assertEquals(brave, GeminiHost.mapPackage(brave,
+            sequenceOf("piccoma.com/web/viewer/11400/584182"),
+            sequenceOf("piccoma", "前へ", "次へ", "戻る")))
+    }
 }
