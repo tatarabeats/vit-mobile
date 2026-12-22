@@ -474,6 +474,9 @@ class InputAccessibilityService : AccessibilityService() {
             }
         }
         // ホーム画面でカード・銀行アプリのアイコンを押した瞬間に、開く前からデバッグを切る
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            try { TabBridge.prefetchPcBrowserState(this) } catch (_: Exception) {}
+        }
         if (e.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED && ep in SecureLabels.LAUNCHERS) {
             try {
                 val texts = ArrayList<String>()
@@ -1306,7 +1309,7 @@ class InputAccessibilityService : AccessibilityService() {
                 volDownEaten = true
                 return true
             }
-            if (!canTriggerTabBridge()) return false
+            if (!canTriggerTabBridge() || !TabBridge.shouldInterceptVolume(this)) return false
             if (e.repeatCount == 0) {
                 TabBridge.pullFromPc(this)
             }
@@ -1317,14 +1320,14 @@ class InputAccessibilityService : AccessibilityService() {
         // 音量アップ（吐き出し）：自作ブラウザー本体（WebAPK・除外サイトは除く）の前面画面だけを PC Helium へ飛ばす
         if (recording) return false
         if (volUpEaten && e.repeatCount > 0) return true
-        if (!canTriggerTabBridge()) return false
+        if (!canTriggerTabBridge() || !TabBridge.shouldInterceptVolume(this)) return false
+        val root = findAppRoot()
+        val isOwnBrowser = root?.packageName?.toString() == TabBridge.OWN_BROWSER_PKG
+        if (!isOwnBrowser) return false
+        val urlBarText = readOwnBrowserUrlBar(root)
+        if (urlBarText != null && TabBridge.isExcludedPushUrl(urlBarText)) return false
         if (e.repeatCount == 0) {
-            val root = findAppRoot()
-            val isOwnBrowser = root?.packageName?.toString() == TabBridge.OWN_BROWSER_PKG
-            val urlBarText = if (isOwnBrowser) readOwnBrowserUrlBar(root) else null
-            if (isOwnBrowser && urlBarText != null && !TabBridge.isExcludedPushUrl(urlBarText)) {
-                TabBridge.pushToPc(this, urlBarText, true)
-            }
+            TabBridge.pushToPc(this, urlBarText, true)
         }
         volUpEaten = true
         return true
@@ -1336,6 +1339,10 @@ class InputAccessibilityService : AccessibilityService() {
         if (pm != null && !pm.isInteractive) return false
         val km = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
         if (km != null && km.isKeyguardLocked) return false
+        val am = getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+        if (am != null && (am.mode == android.media.AudioManager.MODE_IN_CALL
+                || am.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                || am.mode == android.media.AudioManager.MODE_RINGTONE)) return false
         return true
     }
 

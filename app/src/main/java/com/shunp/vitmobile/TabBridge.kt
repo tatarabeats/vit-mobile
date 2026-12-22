@@ -28,6 +28,8 @@ object TabBridge {
     private const val CONFIG_NAME = "tab_bridge.json"
     private const val CONFIG_CACHE_MS = 5_000L
     private const val DEBOUNCE_MS = 600L
+    private const val STATUS_CACHE_MS = 3_000L
+    private const val STATUS_STALE_MS = 12_000L
 
     private val EXCLUDED_HOSTS = listOf(
         "antigravity.google.com",
@@ -46,7 +48,24 @@ object TabBridge {
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "vit-tab-bridge").apply { isDaemon = true }
     }
+    private val statusExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "vit-tab-status").apply { isDaemon = true }
+    }
     private val jsonType = "application/json; charset=utf-8".toMediaType()
+
+    private val statusClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(300, TimeUnit.MILLISECONDS)
+            .readTimeout(600, TimeUnit.MILLISECONDS)
+            .build()
+    }
+    private val remoteStatusClient by lazy {
+        OkHttpClient.Builder()
+            .dns(PcSttNetwork.dns)
+            .connectTimeout(1200, TimeUnit.MILLISECONDS)
+            .readTimeout(1500, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private val localClient by lazy {
         OkHttpClient.Builder()
@@ -72,6 +91,71 @@ object TabBridge {
     private var lastPushAtMs: Long = 0L
     @Volatile
     private var lastPullAtMs: Long = 0L
+    private val pushInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val pullInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val statusInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile
+    private var lastPcOpen: Boolean = false
+    @Volatile
+    private var lastPcStatusAtMs: Long = 0L
+
+    /** /pad/tab/status の JSON から「PC 側で Helium ブラウザーが開いているか」を取り出す。 */
+    internal fun parsePcBrowserOpen(jsonBody: String): Boolean {
+        return try {
+            val obj = JSONObject(jsonBody)
+            if (obj.has("helium_open")) {
+                obj.optBoolean("helium_open", false)
+            } else {
+                // 旧 server.pyw 互換: 拡張 WS 接続があれば開いているとみなす
+                obj.optBoolean("ext_ws_connected", false)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** キャッシュが古ければ裏で PC のブラウザー起動状態を確認する（UI/キー入力をブロックしない）。 */
+    fun prefetchPcBrowserState(ctx: Context, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPcStatusAtMs in 0L..STATUS_CACHE_MS) return
+        val app = ctx.applicationContext
+        val cfg = loadConfig(app) ?: run {
+            lastPcOpen = false
+            lastPcStatusAtMs = now
+            return
+        }
+        if (!statusInFlight.compareAndSet(false, true)) return
+        statusExecutor.execute {
+            try {
+                val encodedTok = URLEncoder.encode(cfg.token, "UTF-8")
+                val (localReached, localOpen) = tryStatusWithReachability(statusClient, "${cfg.localBase}/pad/tab/status?k=$encodedTok")
+                val open = if (localReached) {
+                    localOpen
+                } else {
+                    val (remoteReached, remoteOpen) = tryStatusWithReachability(remoteStatusClient, "${cfg.remoteBase}/pad/tab/status?k=$encodedTok")
+                    if (remoteReached) remoteOpen else false
+                }
+                lastPcOpen = open
+                lastPcStatusAtMs = System.currentTimeMillis()
+            } finally {
+                statusInFlight.set(false)
+            }
+        }
+    }
+
+    /** 音量ボタンを TabBridge として奪ってよいか（未確認・オフライン・Helium 非表示時は false ＝通常音量）。 */
+    fun shouldInterceptVolume(ctx: Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastPcStatusAtMs !in 0L..STATUS_CACHE_MS) {
+            prefetchPcBrowserState(ctx, force = true)
+        }
+        return lastPcOpen && (now - lastPcStatusAtMs in 0L..STATUS_STALE_MS)
+    }
+
+    private fun markPcUnavailable() {
+        lastPcOpen = false
+        lastPcStatusAtMs = System.currentTimeMillis()
+    }
 
     fun isExcludedPushUrl(raw: String?): Boolean {
         val s = raw?.trim()?.lowercase().orEmpty()
@@ -115,28 +199,36 @@ object TabBridge {
     fun pushToPc(ctx: Context, fallbackUrl: String?, fromBrowser: Boolean) {
         val now = System.currentTimeMillis()
         if (now - lastPushAtMs in 0L..DEBOUNCE_MS) return
-        lastPushAtMs = now
         if (isExcludedPushUrl(fallbackUrl)) return
         val app = ctx.applicationContext
         val cfg = loadConfig(app) ?: return
+        if (!pushInFlight.compareAndSet(false, true)) return
+        lastPushAtMs = now
         executor.execute {
-            val payload = JSONObject().apply {
-                put("url", "")
-                put("fallbackUrl", fallbackUrl.orEmpty())
-                put("fromBrowser", fromBrowser)
-            }.toString()
-            val encodedTok = URLEncoder.encode(cfg.token, "UTF-8")
-            val (localReached, localOk) = tryPostWithReachability(localClient, "${cfg.localBase}/pad/tab/push?k=$encodedTok", payload)
-            val ok = if (localReached) {
-                localOk
-            } else {
-                tryPostWithReachability(remoteClient, "${cfg.remoteBase}/pad/tab/push?k=$encodedTok", payload).second
-            }
-            if (ok) {
-                vibrateSingle(app, 25L)
-                Log.i(TAG, "push ok")
-            } else {
-                Log.w(TAG, "push failed (localReached=$localReached)")
+            try {
+                val payload = JSONObject().apply {
+                    put("url", "")
+                    put("fallbackUrl", fallbackUrl.orEmpty())
+                    put("fromBrowser", fromBrowser)
+                }.toString()
+                val encodedTok = URLEncoder.encode(cfg.token, "UTF-8")
+                val (localReached, localOk) = tryPostWithReachability(localClient, "${cfg.localBase}/pad/tab/push?k=$encodedTok", payload)
+                val ok = if (localReached) {
+                    localOk
+                } else {
+                    tryPostWithReachability(remoteClient, "${cfg.remoteBase}/pad/tab/push?k=$encodedTok", payload).second
+                }
+                if (ok) {
+                    lastPcOpen = true
+                    lastPcStatusAtMs = System.currentTimeMillis()
+                    vibrateSingle(app, 25L)
+                    Log.i(TAG, "push ok")
+                } else {
+                    if (!localReached) markPcUnavailable()
+                    Log.w(TAG, "push failed (localReached=$localReached)")
+                }
+            } finally {
+                pushInFlight.set(false)
             }
         }
     }
@@ -144,31 +236,37 @@ object TabBridge {
     fun pullFromPc(ctx: Context) {
         val now = System.currentTimeMillis()
         if (now - lastPullAtMs in 0L..DEBOUNCE_MS) return
-        lastPullAtMs = now
         val app = ctx.applicationContext
         val cfg = loadConfig(app) ?: return
+        if (!pullInFlight.compareAndSet(false, true)) return
+        lastPullAtMs = now
         executor.execute {
-            val encodedTok = URLEncoder.encode(cfg.token, "UTF-8")
-            val (localReached, localUrl) = tryPullWithReachability(localClient, "${cfg.localBase}/pad/tab/pull?k=$encodedTok")
-            val url = if (localReached) {
-                localUrl
-            } else {
-                tryPullWithReachability(remoteClient, "${cfg.remoteBase}/pad/tab/pull?k=$encodedTok").second
-            }
-            if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                        setPackage(OWN_BROWSER_PKG)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    app.startActivity(intent)
-                    vibrateDouble(app)
-                    Log.i(TAG, "pull ok: $url")
-                } catch (e: Exception) {
-                    Log.w(TAG, "pull launch failed", e)
+            try {
+                val encodedTok = URLEncoder.encode(cfg.token, "UTF-8")
+                val (localReached, localUrl) = tryPullWithReachability(localClient, "${cfg.localBase}/pad/tab/pull?k=$encodedTok")
+                val url = if (localReached) {
+                    localUrl
+                } else {
+                    tryPullWithReachability(remoteClient, "${cfg.remoteBase}/pad/tab/pull?k=$encodedTok").second
                 }
-            } else {
-                Log.w(TAG, "pull no url (localReached=$localReached)")
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            setPackage(OWN_BROWSER_PKG)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        app.startActivity(intent)
+                        vibrateDouble(app)
+                        Log.i(TAG, "pull ok: $url")
+                    } catch (e: Exception) {
+                        Log.w(TAG, "pull launch failed", e)
+                    }
+                } else {
+                    markPcUnavailable()
+                    Log.w(TAG, "pull no url (localReached=$localReached)")
+                }
+            } finally {
+                pullInFlight.set(false)
             }
         }
     }
@@ -184,6 +282,21 @@ object TabBridge {
                 if (!resp.isSuccessful) return Pair(true, false)
                 val body = resp.body?.string().orEmpty()
                 Pair(true, JSONObject(body).optBoolean("ok", false))
+            }
+        } catch (_: IOException) {
+            Pair(false, false)
+        } catch (_: Exception) {
+            Pair(true, false)
+        }
+    }
+
+    private fun tryStatusWithReachability(client: OkHttpClient, endpoint: String): Pair<Boolean, Boolean> {
+        return try {
+            val req = Request.Builder().url(endpoint).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return Pair(true, false)
+                val body = resp.body?.string().orEmpty()
+                Pair(true, parsePcBrowserOpen(body))
             }
         } catch (_: IOException) {
             Pair(false, false)
