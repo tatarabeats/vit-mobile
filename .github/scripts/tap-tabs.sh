@@ -15,25 +15,26 @@ import re, sys, xml.etree.ElementTree as ET
 mode = sys.argv[1]
 root = ET.parse('ui.xml').getroot()
 
-def center_of(bounds):
-    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bounds or '')
-    if not m:
-        return None
-    x1, y1, x2, y2 = map(int, m.groups())
-    return ((x1 + x2) // 2, (y1 + y2) // 2)
+def bounds_of(b):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', b or '')
+    return tuple(map(int, m.groups())) if m else None
 
-# 下タブ項目（言葉/アプリ/ホーム/詳細）の位置と選択状態を収集
+def center_of(b):
+    r = bounds_of(b)
+    return ((r[0] + r[2]) // 2, (r[1] + r[3]) // 2) if r else None
+
 all_nodes = list(root.iter('node'))
+screen_h = max(((bounds_of(n.attrib.get('bounds')) or (0, 0, 0, 0))[3] for n in all_nodes), default=0)
+min_tab_y = int(screen_h * 0.70) if screen_h > 0 else 0
 tab_info = {}
 parent_map = {c: p for p in root.iter() for c in p}
 
 for label in ['言葉', 'アプリ', 'ホーム', '詳細']:
     found = None
-    # content-desc 一致のタブ親ノードを優先
     for n in all_nodes:
         if (n.attrib.get('content-desc') == label or n.attrib.get('text') == label):
             c = center_of(n.attrib.get('bounds', ''))
-            if c and c[1] > 1000:
+            if c and c[1] >= min_tab_y:
                 sel = n.attrib.get('selected') == 'true'
                 cur = n
                 for _ in range(4):
@@ -42,15 +43,14 @@ for label in ['言葉', 'アプリ', 'ホーム', '詳細']:
                         break
                     if cur.attrib.get('selected') == 'true':
                         sel = True
-                # 複数一致する場合は一番親側の選択状態を採用、座標は下端の項目
                 if found is None or sel or c[1] > found[1]:
                     found = (c[0], c[1], sel)
     if found is None:
-        print(f'ERROR ({mode}): tab not found: {label}')
+        print(f'ERROR ({mode}): tab not found: {label} (screen_h={screen_h} min_tab_y={min_tab_y})')
         sys.exit(1)
     tab_info[label] = found
 
-print(f'TAB_INFO ({mode}):', tab_info)
+print(f'TAB_INFO ({mode}, screen_h={screen_h}):', tab_info)
 
 if mode == 'initial':
     xs = [tab_info[k][0] for k in ['言葉', 'アプリ', 'ホーム', '詳細']]
@@ -72,8 +72,6 @@ elif mode == 'tap_words':
     if not tab_info['言葉'][2]:
         print('ERROR: 言葉 tab did not become selected')
         sys.exit(1)
-elif mode == 'print_pos':
-    label = sys.argv[2] if len(sys.argv) > 2 else ''
 PY
 }
 
@@ -83,14 +81,19 @@ get_tab_pos() {
 import re, sys, xml.etree.ElementTree as ET
 label = sys.argv[1]
 root = ET.parse('ui.xml').getroot()
+all_nodes = list(root.iter('node'))
+def bounds_of(b):
+    m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', b or '')
+    return tuple(map(int, m.groups())) if m else None
+screen_h = max(((bounds_of(n.attrib.get('bounds')) or (0, 0, 0, 0))[3] for n in all_nodes), default=0)
+min_tab_y = int(screen_h * 0.70) if screen_h > 0 else 0
 best = None
-for n in root.iter('node'):
+for n in all_nodes:
     if n.attrib.get('content-desc') == label or n.attrib.get('text') == label:
-        m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', n.attrib.get('bounds', ''))
-        if m:
-            x1, y1, x2, y2 = map(int, m.groups())
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-            if cy > 1000 and (best is None or cy > best[1]):
+        r = bounds_of(n.attrib.get('bounds', ''))
+        if r:
+            cx, cy = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+            if cy >= min_tab_y and (best is None or cy > best[1]):
                 best = (cx, cy)
 print('' if best is None else f'{best[0]} {best[1]}')
 PY
