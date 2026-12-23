@@ -297,4 +297,135 @@ class SendButtonMatcherTest {
             )
         )
     }
+
+    @Test
+    fun sakanaLikeRejectsExpandInputAndPicksLowerUnlabelledSend() {
+        // Sakana AI 実測再現 (14:04:37): 長文入力直後に右上に「入力欄を広げる」が出現しても誤爆せず、下の無ラベル送信ボタンを押す
+        val input = Box(63, 1600, 1017, 2040)
+        val beforeLeftBtn = SendButtonMatcher.BeforeSpot(
+            key = "null|null|android.view.ViewGroup",
+            bounds = Box(90, 2060, 198, 2168),
+            enabled = true,
+            hasLabel = false
+        )
+        val expandBtn = cand(
+            "null|入力欄を広げる|android.view.ViewGroup",
+            885, 1639, 993, 1747,
+            bad = SendButtonMatcher.isBadLabel("入力欄を広げる")
+        ).copy(hasLabel = true)
+        val leftExisting = cand("null|null|android.view.ViewGroup", 90, 2060, 198, 2168)
+        val rightSend = cand("null|null|android.view.ViewGroup", 890, 2060, 998, 2168)
+
+        // attempt=0（allowAppearedUnlabelled=false）では無ラベル送信ボタンを即撃ちせず、当然「入力欄を広げる」も選ばない
+        val early = SendButtonMatcher.pickWithReason(
+            inputBounds = input,
+            candidates = listOf(expandBtn, leftExisting, rightSend),
+            beforeEnabledKeys = setOf(beforeLeftBtn.key),
+            density = density,
+            screenHeight = screenH,
+            allowGuess = false,
+            beforeSpots = listOf(beforeLeftBtn),
+            allowAppearedUnlabelled = false
+        )
+        assertNull(early)
+
+        // attempt>=1 では左側既存無ラベルボタンと座標区別し、右下の無ラベル送信ボタンだけを APPEARED で拾う
+        val picked = SendButtonMatcher.pickWithReason(
+            inputBounds = input,
+            candidates = listOf(expandBtn, leftExisting, rightSend),
+            beforeEnabledKeys = setOf(beforeLeftBtn.key),
+            density = density,
+            screenHeight = screenH,
+            allowGuess = false,
+            beforeSpots = listOf(beforeLeftBtn),
+            allowAppearedUnlabelled = true
+        )
+        assertEquals(rightSend.bounds, picked?.candidate?.bounds)
+        assertEquals(SendButtonMatcher.PickReason.APPEARED, picked?.reason)
+    }
+
+    @Test
+    fun unlabelledUpperRightExpandIconBlockedByGeometryGuard() {
+        // 未知アプリでラベル無しの「広げる」アイコンが長文欄の右上に出ても、上半分ガードで除外し下側送信を選ぶ
+        val input = Box(63, 1600, 1017, 2040)
+        val upperRightExpand = cand("exp", 885, 1639, 993, 1747)
+        val lowerRightSend = cand("snd", 890, 2060, 998, 2168)
+
+        val picked = SendButtonMatcher.pickWithReason(
+            inputBounds = input,
+            candidates = listOf(upperRightExpand, lowerRightSend),
+            beforeEnabledKeys = emptySet(),
+            density = density,
+            screenHeight = screenH,
+            allowGuess = true,
+            beforeSpots = emptyList(),
+            allowAppearedUnlabelled = true
+        )
+        assertEquals("snd", picked?.candidate?.key)
+
+        // 下側送信がまだ無くても、上半分にある無ラベル右上アイコンは絶対に押さない
+        val none = SendButtonMatcher.pickWithReason(
+            inputBounds = input,
+            candidates = listOf(upperRightExpand),
+            beforeEnabledKeys = emptySet(),
+            density = density,
+            screenHeight = screenH,
+            allowGuess = true,
+            beforeSpots = listOf(
+                SendButtonMatcher.BeforeSpot("old", Box(90, 2060, 198, 2168), true, false)
+            ),
+            allowAppearedUnlabelled = true
+        )
+        assertNull(none)
+    }
+
+    @Test
+    fun extendedBadWordsAndValidSendLabelsDoNotCollide() {
+        listOf(
+            "入力欄を広げる", "入力欄を戻す", "拡大", "縮小", "全画面", "折りたたむ",
+            "expand input", "collapse", "fullscreen", "emoji", "絵文字", "スタンプ",
+            "add context", "追加", "モデル", "ツール", "録音", "設定", "戻る", "Web検索",
+            "deep research", "思考", "キャンバス", "追加の質問"
+        ).forEach {
+            assertTrue("expected bad label: $it", SendButtonMatcher.isBadLabel(it))
+            assertFalse("must not be send label: $it", SendButtonMatcher.isSendLabel(it))
+        }
+        listOf(
+            "送信", "送る", "メッセージを送る", "投稿", "返信",
+            "Send", "Send message", "Submit", "Reply", "Post",
+            "arrow_up", "paper plane"
+        ).forEach {
+            assertTrue("expected send label: $it", SendButtonMatcher.isSendLabel(it))
+        }
+    }
+
+    @Test
+    fun guessRejectsFarBottomNavBarAndOversizedButton() {
+        val input = Box(63, 1800, 1017, 1920)
+        val navBarBtn = cand("nav", 890, 2240, 998, 2330) // bottom + 106dp (> 92dp)
+        val wideBtn = cand("wide", 700, 1950, 1030, 2050) // width 110dp (> 96dp)
+        val validToolbarBtn = cand("ok", 890, 1960, 998, 2068) // bottom + 13dp..49dp, 36dp square
+
+        assertNull(
+            SendButtonMatcher.pickWithReason(
+                inputBounds = input,
+                candidates = listOf(navBarBtn, wideBtn),
+                beforeEnabledKeys = emptySet(),
+                density = density,
+                screenHeight = screenH,
+                allowGuess = true
+            )
+        )
+        assertEquals(
+            "ok",
+            SendButtonMatcher.pickWithReason(
+                inputBounds = input,
+                candidates = listOf(navBarBtn, wideBtn, validToolbarBtn),
+                beforeEnabledKeys = emptySet(),
+                density = density,
+                screenHeight = screenH,
+                allowGuess = true
+            )?.candidate?.key
+        )
+    }
 }

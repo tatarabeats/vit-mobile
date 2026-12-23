@@ -28,6 +28,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var b: ActivityMainBinding
     private val shizukuPermission by lazy { ShizukuSwipePermission(this) }
+    private var leftToOtherApp = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_YES
@@ -53,10 +54,10 @@ class MainActivity : AppCompatActivity() {
         b.autoEnterSwitch.setOnCheckedChangeListener { _, checked -> Prefs.setAutoEnterEnabled(this, checked) }
 
 
-        // ---- アプリの一覧（自動送信・除外とも同じ選択画面） ----
+        // ---- アプリの一覧（自動送信しないアプリ・除外とも同じ選択画面） ----
         b.pickAutoEnter.setOnClickListener {
-            pickApps("自動送信するアプリ", { Prefs.getAutoEnterPackages(this) }) {
-                Prefs.setAutoEnterPackages(this, it); showAppLists()
+            pickApps("自動送信しないアプリ", { Prefs.getAutoEnterExcludedPackages(this) }) {
+                Prefs.setAutoEnterExcludedPackages(this, it); showAppLists()
             }
         }
         b.pickExcluded.setOnClickListener {
@@ -97,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             showSection(item.itemId)
             true
         }
-        showSection(R.id.nav_home)
+        selectHomeTab()
         b.btnSetupKey.setOnClickListener {
             b.bottomNavigation.selectedItemId = R.id.nav_details
             b.detailsSection.smoothScrollTo(0, 0)
@@ -136,14 +137,26 @@ class MainActivity : AppCompatActivity() {
         if (!hasMic()) requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 1)
     }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) setIntent(intent)
+        selectHomeTab()
+    }
+
     override fun onStart() {
         super.onStart()
+        if (leftToOtherApp) {
+            leftToOtherApp = false
+            selectHomeTab()
+        }
         SecureAppsController.get(this).activityStarted()
         AccPause.resumeIfNeeded(this)
         shizukuPermission.start()
     }
 
     override fun onStop() {
+        val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        leftToOtherApp = pm?.isInteractive != false
         shizukuPermission.stop()
         super.onStop()
     }
@@ -165,6 +178,15 @@ class MainActivity : AppCompatActivity() {
         ensureRunning()
         refreshState()
         b.root.postDelayed({ refreshState() }, 300)
+    }
+
+    private fun selectHomeTab() {
+        if (b.bottomNavigation.selectedItemId != R.id.nav_home) {
+            b.bottomNavigation.selectedItemId = R.id.nav_home
+        } else {
+            showSection(R.id.nav_home)
+        }
+        b.homeSection.scrollTo(0, 0)
     }
 
     private fun showSection(id: Int) {
@@ -291,8 +313,8 @@ class MainActivity : AppCompatActivity() {
 
     /** 選んだアプリをアイコンで並べる（一目で分かるように・駿平 2026-10-06） */
     private fun showAppLists() {
-        renderIcons(b.autoEnterApps, parseList(Prefs.getAutoEnterPackages(this))) { pkg ->
-            Prefs.setAutoEnterPackages(this, parseList(Prefs.getAutoEnterPackages(this))
+        renderIcons(b.autoEnterApps, parseList(Prefs.getAutoEnterExcludedPackages(this))) { pkg ->
+            Prefs.setAutoEnterExcludedPackages(this, parseList(Prefs.getAutoEnterExcludedPackages(this))
                 .filterNot { it.equals(pkg, ignoreCase = true) }.joinToString("\n"))
         }
         renderIcons(b.excludedApps, parseList(Prefs.getExcludedPackages(this))) { pkg ->

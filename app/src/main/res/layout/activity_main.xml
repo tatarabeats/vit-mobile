@@ -116,7 +116,7 @@
                         android:id="@+id/autoEnterSwitch"
                         style="@style/Vit.Switch"
                         android:text="自動送信を使う"/>
-                    <TextView style="@style/Vit.Note" android:text="入力したあと送信ボタンまで押すアプリ。入力欄を選んでいなくても入れます"/>
+                    <TextView style="@style/Vit.Note" android:text="基本はすべてのアプリで自動送信します。自動送信しないアプリだけ下で選べます"/>
                     <GridLayout
                         android:id="@+id/autoEnterApps"
                         android:layout_width="match_parent"
@@ -128,7 +128,7 @@
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/pickAutoEnter"
                         style="@style/Vit.Button"
-                        android:text="アプリを選ぶ"/>
+                        android:text="自動送信しないアプリを選ぶ"/>
                     <TextView style="@style/Vit.Note" android:text="アイコンの長押しで一覧から外せます"/>
                 </LinearLayout>
                 <LinearLayout style="@style/Vit.Card">

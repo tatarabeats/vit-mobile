@@ -26,14 +26,15 @@ for i in $(seq 1 20); do
 done
 
 wait_page_ready() {
+  local marker="${1:-Google ホームへ}"
   for i in $(seq 1 20); do
     adb shell uiautomator dump /sdcard/ui_wait.xml >/dev/null 2>&1 || true
-    if adb shell cat /sdcard/ui_wait.xml 2>/dev/null | grep -q "Google ホームへ"; then
+    if adb shell cat /sdcard/ui_wait.xml 2>/dev/null | grep -q "$marker"; then
       return 0
     fi
     sleep 1
   done
-  echo "Page did not render expected AI Mode markers in time"
+  echo "Page did not render expected marker '$marker' in time"
   adb shell cat /sdcard/ui_wait.xml 2>/dev/null | head -c 2000 || true
   return 1
 }
@@ -52,12 +53,13 @@ check_no_ime() {
 run_case() {
   local mode="$1"
   local text="$2"
-  echo "=== Running E2E case mode=$mode text='$text' ==="
+  local marker="${3:-Google ホームへ}"
+  echo "=== Running E2E case mode=$mode text='$text' marker='$marker' ==="
   curl -sf -X POST "http://127.0.0.1:${PORT}/reset" >/dev/null
   adb shell am force-stop com.android.chrome
   sleep 1
   adb shell am start -W -a android.intent.action.VIEW -d "http://127.0.0.1:${PORT}/aimode?mode=${mode}" com.android.chrome
-  wait_page_ready
+  wait_page_ready "$marker"
   sleep 1
   adb exec-out screencap -p > "shot-${mode}-before.png"
   adb shell am broadcast -p com.shunp.vitmobile -a com.shunp.vitmobile.DEBUG_INSERT --es text "'$text'"
@@ -116,6 +118,7 @@ run_case "compact" "test ai mode query 1"
 run_case "folded" "follow up question 2"
 run_case "tall" "tall composer check 3"
 run_case "antigravity" "antigravity auto send 4"
+run_case "sakana_like" "sakana like test query 6" "Sakana Like Chat"
 
 echo "=== Running E2E case mode=antigravity_busy ==="
 curl -sf -X POST "http://127.0.0.1:${PORT}/reset" >/dev/null

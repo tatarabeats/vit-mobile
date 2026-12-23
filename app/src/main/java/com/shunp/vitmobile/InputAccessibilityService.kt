@@ -1471,9 +1471,10 @@ class InputAccessibilityService : AccessibilityService() {
         val pkg = root?.packageName?.toString()
         val asApp = if (root != null) GeminiHost.appPackage(pkg, root) else pkg
         val isAutoTarget = Prefs.isAutoEnterApp(this, asApp)
+        val isRecognizedWebChat = pkg in GeminiHost.BROWSERS && asApp != null && !asApp.equals(pkg, ignoreCase = true)
 
         val focused = findFocusedInput()
-        if (focused != null && (!isAutoTarget || !GeminiHost.isBrowserAddressBar(focused))) {
+        if (focused != null && (!isRecognizedWebChat || !GeminiHost.isBrowserAddressBar(focused))) {
             return focused
         }
         recoverLastInput()?.let { return it }
@@ -1485,6 +1486,14 @@ class InputAccessibilityService : AccessibilityService() {
         val n = bottomInput(root) ?: run {
             expandCollapsedBar(root, pkg)
             return null
+        }
+        if (pkg in GeminiHost.BROWSERS && !isRecognizedWebChat) {
+            val br = Rect()
+            n.getBoundsInScreen(br)
+            if (br.centerY() < resources.displayMetrics.heightPixels / 2) {
+                diag("insert: skip upper browser input pkg=$pkg rect=$br")
+                return null
+            }
         }
         diag("insert: picked composer by itself pkg=$pkg")
         return n
@@ -1665,7 +1674,7 @@ class InputAccessibilityService : AccessibilityService() {
         initialNode: AccessibilityNodeInfo,
         text: String,
         existing: String,
-        before: List<Spot>,
+        before: List<SendButtonMatcher.BeforeSpot>,
         pkg: String?
     ) {
         suppressSoftKeyboardForInsert(3500L)
@@ -1935,17 +1944,16 @@ class InputAccessibilityService : AccessibilityService() {
      * 押せる要素の名前（id・説明・種類）と状態。挿入の前後で比べて「文字が入って出てきた／押せるようになったボタン」を探す。
      * 位置で比べないのは、キーボードが開いたり入力欄が伸びたりすると全部の位置がずれて誤判定するため。
      */
-    private data class Spot(val key: String, val enabled: Boolean)
-
     private data class SendHit(
         val key: String,
         val rect: Rect?,
         val isBrowser: Boolean,
         val viaActionClick: Boolean = false,
-        val hadStopBeforeSend: Boolean = false
+        val hadStopBeforeSend: Boolean = false,
+        val reason: SendButtonMatcher.PickReason = SendButtonMatcher.PickReason.BY_LABEL
     )
 
-    private enum class RetapOutcome { RETAPPED, WAIT_COOLDOWN, ABORT_AVOID_CANCEL }
+    private enum class RetapOutcome { RETAPPED, WAIT_COOLDOWN, ABORT_AVOID_CANCEL, GONE }
 
     private data class RetapResult(
         val outcome: RetapOutcome,
@@ -1964,9 +1972,21 @@ class InputAccessibilityService : AccessibilityService() {
         append(n.viewIdResourceName?.substringAfterLast('/') ?: "")
     }
 
-    private fun snapshotClickables(root: AccessibilityNodeInfo?): List<Spot> {
+    private fun hasAnyVisibleLabel(n: AccessibilityNodeInfo, depth: Int = 0): Boolean {
+        if (!n.contentDescription.isNullOrBlank() || !n.text.isNullOrBlank() || !n.viewIdResourceName.isNullOrBlank()) {
+            return true
+        }
+        if (depth >= 2) return false
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            if (hasAnyVisibleLabel(c, depth + 1)) return true
+        }
+        return false
+    }
+
+    private fun snapshotClickables(root: AccessibilityNodeInfo?): List<SendButtonMatcher.BeforeSpot> {
         if (root == null) return emptyList()
-        val out = mutableListOf<Spot>()
+        val out = mutableListOf<SendButtonMatcher.BeforeSpot>()
         val minBottom = resources.displayMetrics.heightPixels / 4
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
@@ -1979,7 +1999,14 @@ class InputAccessibilityService : AccessibilityService() {
                     val r = Rect()
                     n.getBoundsInScreen(r)
                     if (r.width() > 0 && r.height() > 0 && r.bottom >= minBottom) {
-                        out.add(Spot(spotKey(n), n.isEnabled))
+                        out.add(
+                            SendButtonMatcher.BeforeSpot(
+                                key = spotKey(n),
+                                bounds = SendButtonMatcher.Box(r.left, r.top, r.right, r.bottom),
+                                enabled = n.isEnabled,
+                                hasLabel = hasAnyVisibleLabel(n)
+                            )
+                        )
                     }
                 }
                 for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
@@ -2009,7 +2036,7 @@ class InputAccessibilityService : AccessibilityService() {
     private fun maybeSendEnter(
         node: AccessibilityNodeInfo,
         inserted: String,
-        before: List<Spot>,
+        before: List<SendButtonMatcher.BeforeSpot>,
         resolveRetry: Int = 0,
         sessionId: Int = -1
     ) {
@@ -2072,6 +2099,7 @@ class InputAccessibilityService : AccessibilityService() {
         var triedFallbackClick = false
         var hadStopBeforeSend = false
         var nudgedDisabledComposer = false
+        var recoveredAfterGone = false
         var disabledWaitStartedMs = 0L
         val isAntigravity = asApp == GeminiHost.ANTIGRAVITY
 
@@ -2155,8 +2183,8 @@ class InputAccessibilityService : AccessibilityService() {
                 if (i == delays.lastIndex) {
                     val root = findAppRoot()
                     val inputBox = resolveInputBox(root, node)
-                    // スレッド読み込み中で Send message が enabled=false のままの時は最大 10 秒まで待機して自動送信する
-                    if (!acted && isAntigravity && hasDisabledSendButton(root, inputBox) &&
+                    // スレッド読み込み中で送信ボタンが enabled=false のままの時は最大 10 秒まで待機して自動送信する
+                    if (!acted && hasDisabledSendButton(root, inputBox) &&
                         (probe.isEmpty() || inputTextState(node, probe) != InputState.CLEARED)
                     ) {
                         diag("attempt=$i send button still disabled; extending wait up to 10s pkg=$pkg")
@@ -2204,7 +2232,7 @@ class InputAccessibilityService : AccessibilityService() {
                                 lastTapAtMs = esc.tappedAtMs
                                 lastTapRect = esc.tappedRect
                             }
-                            RetapOutcome.WAIT_COOLDOWN -> Unit
+                            RetapOutcome.WAIT_COOLDOWN, RetapOutcome.GONE -> Unit
                             RetapOutcome.ABORT_AVOID_CANCEL -> {
                                 autoEnterSession++
                                 releaseSoftKeyboardAfter(600L)
@@ -2229,6 +2257,35 @@ class InputAccessibilityService : AccessibilityService() {
                             lastTapRect = retap.tappedRect
                         }
                         RetapOutcome.WAIT_COOLDOWN -> Unit
+                        RetapOutcome.GONE -> {
+                            // ネイティブアプリで押したボタンが画面から消えたのに文字が残っている場合のみ、1回だけ送信ボタンを再探索する
+                            if (!actedIsBrowser && !recoveredAfterGone &&
+                                probe.isNotEmpty() && inputTextState(node, probe) == InputState.STILL_HAS &&
+                                !hasNearbyStopOrCancelButton(root, inputBox)
+                            ) {
+                                val reFocus = findFocusedInput()?.takeIf { !GeminiHost.isBrowserAddressBar(it) } ?: refreshed(node)
+                                val found = findSendButton(root, reFocus, before, allowGuess = false, allowAppearedUnlabelled = true)
+                                if (found != null) {
+                                    val (newBtn, newReason) = found
+                                    val nr = Rect()
+                                    newBtn.getBoundsInScreen(nr)
+                                    val ime = imeTop()
+                                    if (!nr.isEmpty && (ime <= 0 || nr.centerY() < ime)) {
+                                        recoveredAfterGone = true
+                                        val tapX = nr.left + nr.width() * 0.60f
+                                        val tapY = nr.top + nr.height() * 0.62f
+                                        val ok = tapAt(tapX, tapY)
+                                        diag("attempt=$i recover after gone reason=$newReason tap=$ok rect=$nr desc=${newBtn.contentDescription} text=${newBtn.text}")
+                                        if (ok) {
+                                            pressedKey = spotKey(newBtn).ifEmpty { null }
+                                            lastTapAtMs = android.os.SystemClock.uptimeMillis()
+                                            lastTapRect = Rect(nr)
+                                            hadStopBeforeSend = hasNearbyStopOrCancelButton(root, inputBox)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         RetapOutcome.ABORT_AVOID_CANCEL -> {
                             if (actedIsBrowser && !actedViaClickOnly && !triedFallbackClick) {
                                 val elapsed = android.os.SystemClock.uptimeMillis() - lastTapAtMs
@@ -2257,7 +2314,7 @@ class InputAccessibilityService : AccessibilityService() {
                     actedIsBrowser = hit.isBrowser
                     actedViaClickOnly = hit.viaActionClick
                     hadStopBeforeSend = hit.hadStopBeforeSend
-                } else if (!nudgedDisabledComposer && isAntigravity && i >= 2) {
+                } else if (!nudgedDisabledComposer && i >= 2) {
                     val root = findAppRoot()
                     val inputBox = resolveInputBox(root, node)
                     if (hasDisabledSendButton(root, inputBox)) {
@@ -2540,7 +2597,7 @@ class InputAccessibilityService : AccessibilityService() {
         val b = hit
         if (b == null) {
             diag("attempt=$attempt retap: same button gone")
-            return RetapResult(RetapOutcome.WAIT_COOLDOWN)
+            return RetapResult(RetapOutcome.GONE)
         }
         val r = Rect()
         b.getBoundsInScreen(r)
@@ -2628,7 +2685,7 @@ class InputAccessibilityService : AccessibilityService() {
      */
     private fun trySend(
         fallback: AccessibilityNodeInfo,
-        before: List<Spot>,
+        before: List<SendButtonMatcher.BeforeSpot>,
         attempt: Int,
         last: Boolean
     ): SendHit? {
@@ -2647,8 +2704,14 @@ class InputAccessibilityService : AccessibilityService() {
         // 位置だけで推測するボタンと IME_ENTER は最後の1回だけ使う（音声モードやモデル選択を押す事故の防止）
         val inputBox = resolveInputBox(root, focus)
         val hasStop = hasNearbyStopOrCancelButton(root, inputBox)
-        val btn = findSendButton(root, focus, before, allowGuess = last && !hasStop)
-        if (btn == null) {
+        val found = findSendButton(
+            root = root,
+            input = focus,
+            before = before,
+            allowGuess = last && !hasStop,
+            allowAppearedUnlabelled = attempt >= 1
+        )
+        if (found == null) {
             diag("attempt=$attempt send button not found")
             if (!last) return null
             dumpCandidates(root)
@@ -2666,6 +2729,7 @@ class InputAccessibilityService : AccessibilityService() {
             }
             return null
         }
+        val (btn, reason) = found
         val r = Rect()
         btn.getBoundsInScreen(r)
         if (isBrowser) {
@@ -2679,26 +2743,26 @@ class InputAccessibilityService : AccessibilityService() {
             val tapX = r.left + r.width() * 0.60f
             val tapY = r.top + r.height() * 0.62f
             if (tapAt(tapX, tapY)) {
-                diag("attempt=$attempt gesture tap(browser) ok rect=$r desc=${btn.contentDescription}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false, hadStopBeforeSend = hasStop)
+                diag("attempt=$attempt gesture tap(browser) ok reason=$reason rect=$r desc=${btn.contentDescription} text=${btn.text}")
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false, hadStopBeforeSend = hasStop, reason = reason)
             }
             if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                diag("attempt=$attempt node click(browser) ok rect=$r desc=${btn.contentDescription}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true, hadStopBeforeSend = hasStop)
+                diag("attempt=$attempt node click(browser) ok reason=$reason rect=$r desc=${btn.contentDescription} text=${btn.text}")
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true, hadStopBeforeSend = hasStop, reason = reason)
             }
         }
 
         // 2) ノードのクリック
         if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            diag("attempt=$attempt node click ok rect=$r desc=${btn.contentDescription}")
-            return SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop)
+            diag("attempt=$attempt node click ok reason=$reason rect=$r desc=${btn.contentDescription} text=${btn.text}")
+            return SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop, reason = reason)
         }
 
         // 3) 実際に指で触るのと同じタップ。
         //    Compose 製アプリは ACTION_CLICK を無視することがあるので、こちらが最後の手段
         val ok = tapAt(r.exactCenterX(), r.exactCenterY())
-        diag("attempt=$attempt gesture tap=$ok rect=$r enabled=${btn.isEnabled}")
-        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop) else null
+        diag("attempt=$attempt gesture tap=$ok reason=$reason rect=$r enabled=${btn.isEnabled} desc=${btn.contentDescription} text=${btn.text}")
+        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop, reason = reason) else null
     }
 
     private fun tapAt(x: Float, y: Float): Boolean {
@@ -2753,9 +2817,10 @@ class InputAccessibilityService : AccessibilityService() {
     private fun findSendButton(
         root: AccessibilityNodeInfo?,
         input: AccessibilityNodeInfo,
-        before: List<Spot>,
-        allowGuess: Boolean
-    ): AccessibilityNodeInfo? {
+        before: List<SendButtonMatcher.BeforeSpot>,
+        allowGuess: Boolean,
+        allowAppearedUnlabelled: Boolean = true
+    ): Pair<AccessibilityNodeInfo, SendButtonMatcher.PickReason>? {
         if (root == null) return null
 
         fun clickableSelfOrParent(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
@@ -2800,7 +2865,8 @@ class InputAccessibilityService : AccessibilityService() {
                     hasBadLabel = hasBadLabel(n),
                     enabled = n.isEnabled,
                     visible = n.isVisibleToUser,
-                    editable = n.isEditable
+                    editable = n.isEditable,
+                    hasLabel = hasAnyVisibleLabel(n)
                 )
             )
             return idx
@@ -2836,13 +2902,22 @@ class InputAccessibilityService : AccessibilityService() {
         }
 
         val finalCandidates = candidates.mapIndexed { idx, c ->
-            if (idx in promotedSendIdx && !c.hasSendLabel) c.copy(hasSendLabel = true) else c
+            if (idx in promotedSendIdx && !c.hasSendLabel) c.copy(hasSendLabel = true, hasLabel = true) else c
         }
         val wasEnabled = before.filter { it.enabled }.map { it.key }.toSet()
-        val picked = SendButtonMatcher.pick(inputBox, finalCandidates, wasEnabled, density, screenH, allowGuess)
-            ?: return null
-        val hitIdx = finalCandidates.indexOfFirst { it === picked }
-        return nodes.getOrNull(hitIdx)
+        val picked = SendButtonMatcher.pickWithReason(
+            inputBounds = inputBox,
+            candidates = finalCandidates,
+            beforeEnabledKeys = wasEnabled,
+            density = density,
+            screenHeight = screenH,
+            allowGuess = allowGuess,
+            beforeSpots = before,
+            allowAppearedUnlabelled = allowAppearedUnlabelled
+        ) ?: return null
+        val hitIdx = finalCandidates.indexOfFirst { it === picked.candidate }
+        val node = nodes.getOrNull(hitIdx) ?: return null
+        return node to picked.reason
     }
 
     /**
@@ -2855,7 +2930,8 @@ class InputAccessibilityService : AccessibilityService() {
         val pkg = root.packageName?.toString() ?: return null
         if (!pkg.equals(lastFocusedPackage ?: "", ignoreCase = true)) return null
         val bounds = lastFocusedBounds ?: return null
-        if (pkg in GeminiHost.BROWSERS && Prefs.isAutoEnterApp(this, GeminiHost.appPackage(pkg, root))) {
+        val asApp = GeminiHost.appPackage(pkg, root)
+        if (pkg in GeminiHost.BROWSERS && asApp != null && !asApp.equals(pkg, ignoreCase = true)) {
             val bottom = bottomInput(root)
             if (bottom != null) {
                 val br = Rect()

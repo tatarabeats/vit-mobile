@@ -17,7 +17,7 @@ object Prefs {
     private const val KEY_TRIGGER = "trigger_mode"
     private const val KEY_GITHUB_TOKEN = "github_token"
     private const val KEY_EXCLUDED = "excluded_packages"
-    private const val KEY_AUTO_ENTER = "auto_enter_packages"
+    private const val KEY_AUTO_ENTER_EXCLUDED = "auto_enter_excluded_packages"
     private const val KEY_AUTO_ENTER_ON = "auto_enter_enabled"
     private const val KEY_CLAUDE_SWIPE = "claude_sidebar_swipe"
     private const val KEY_SECURE_APPS = "secure_app_packages"
@@ -191,52 +191,44 @@ object Prefs {
 
 
     /**
-     * 挿入した後に Enter まで送るアプリ（パッケージ名・改行区切り）。
-     * AIチャットは「喋る→挿入→送信」まで一息で終わらせたい（駿平 2026-08-13）。
-     * 全アプリ一律にすると、検索欄や本文途中で勝手に確定してしまうのでアプリ単位にする。
+     * 自動送信をしないアプリ（パッケージ名・改行区切り）。
+     * 基本はすべてのアプリで自動送信を ON にし、止めたいアプリだけ選ぶ（駿平 2026-12-23）。
+     * 旧キー（auto_enter_packages）は既存ホワイトリストが入っているため流用しない。
      */
-    private val DEFAULT_AUTO_ENTER = listOf(
-        "com.anthropic.claude",
-        "com.openai.chatgpt",
-        "com.google.android.apps.bard",
-        "ai.perplexity.app.android",
-        "ai.x.grok",
-        GeminiHost.ANTIGRAVITY,
-    ).joinToString("\n")
-
-    fun getAutoEnterPackages(ctx: Context): String {
-        val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val cur = sp.getString(KEY_AUTO_ENTER, DEFAULT_AUTO_ENTER) ?: DEFAULT_AUTO_ENTER
-        // 2026-12-02 駿平さん「TwitterXのグロック…自動入力自動送信がされるといいな」: Grok アプリを1回だけ一覧に足す
-        // （X の中の Grok も GeminiHost が ai.x.grok に読み替える）。外したらそのまま
-        var list = cur
-        if (!sp.getBoolean("auto_enter_added_grok_20261202", false)) {
-            if (list.lineSequence().none { it.trim().equals("ai.x.grok", true) }) list = list.trimEnd() + "\nai.x.grok"
-            sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_added_grok_20261202", true).apply()
-        }
-        // 2026-12-06 駿平さん「アンチグラビティのアプリも自動で文字が入って送信されるようにしてほしい」: 1回だけ足す
-        if (!sp.getBoolean("auto_enter_added_antigravity_20261206", false)) {
-            if (list.lineSequence().none { it.trim().equals(GeminiHost.ANTIGRAVITY, true) }) list = list.trimEnd() + "\n" + GeminiHost.ANTIGRAVITY
-            sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_added_antigravity_20261206", true).apply()
-        }
-        // 2026-12-12 ブラウザー内の通常検索等で暴発しないよう、手動追加された自作ブラウザー本体を1回だけ外す
-        // （AI モード／Antigravity／X の Grok は GeminiHost 経由で自動送信される）
-        if (!sp.getBoolean("auto_enter_removed_browser_20261212", false)) {
-            list = list.lineSequence()
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && !it.equals("com.brave.browser_shunpei", true) }
-                .joinToString("\n")
-            sp.edit().putString(KEY_AUTO_ENTER, list).putBoolean("auto_enter_removed_browser_20261212", true).apply()
-        }
-        return list
-    }
-
-    fun setAutoEnterPackages(ctx: Context, text: String) {
+    fun getAutoEnterExcludedPackages(ctx: Context): String =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_AUTO_ENTER, text).apply()
+            .getString(KEY_AUTO_ENTER_EXCLUDED, "") ?: ""
+
+    fun setAutoEnterExcludedPackages(ctx: Context, text: String) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_AUTO_ENTER_EXCLUDED, text).apply()
     }
 
-    /** 自動送信そのものの ON/OFF。対象アプリの一覧より上位の判定 */
+    internal fun isPackageInList(pkg: String?, rawList: String): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        return rawList.lineSequence()
+            .map { it.trim() }
+            .any { it.isNotEmpty() && it.equals(pkg, ignoreCase = true) }
+    }
+
+    internal fun isAutoEnterTarget(
+        enabled: Boolean,
+        pkg: String?,
+        excludedRaw: String,
+        ownPackage: String
+    ): Boolean = enabled && isAutoEnterAppTarget(pkg, excludedRaw, ownPackage)
+
+    internal fun isAutoEnterAppTarget(
+        pkg: String?,
+        excludedRaw: String,
+        ownPackage: String
+    ): Boolean {
+        if (pkg.isNullOrBlank()) return false
+        if (pkg.equals(ownPackage, ignoreCase = true)) return false
+        return !isPackageInList(pkg, excludedRaw)
+    }
+
+    /** 自動送信そのものの ON/OFF。除外アプリ一覧より上位の判定 */
     fun isAutoEnterEnabled(ctx: Context): Boolean =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_AUTO_ENTER_ON, true)
@@ -247,15 +239,20 @@ object Prefs {
     }
 
     fun isAutoEnter(ctx: Context, pkg: String?): Boolean =
-        isAutoEnterEnabled(ctx) && isAutoEnterApp(ctx, pkg)
+        isAutoEnterTarget(
+            isAutoEnterEnabled(ctx),
+            pkg,
+            getAutoEnterExcludedPackages(ctx),
+            ctx.packageName
+        )
 
-    /** 自動送信の一覧に載っているアプリか（ON/OFF に関係なく）。チャット系として入力欄を自分で選んでよい */
-    fun isAutoEnterApp(ctx: Context, pkg: String?): Boolean {
-        if (pkg.isNullOrBlank()) return false
-        return getAutoEnterPackages(ctx).lineSequence()
-            .map { it.trim() }
-            .any { it.isNotEmpty() && it.equals(pkg, ignoreCase = true) }
-    }
+    /** 自動送信の対象アプリか（ON/OFF に関係なく除外されていないもの）。 */
+    fun isAutoEnterApp(ctx: Context, pkg: String?): Boolean =
+        isAutoEnterAppTarget(
+            pkg,
+            getAutoEnterExcludedPackages(ctx),
+            ctx.packageName
+        )
 
     fun getGithubToken(ctx: Context): String? =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

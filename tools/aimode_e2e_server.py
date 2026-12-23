@@ -214,7 +214,53 @@ function renderAntigravity(busy) {
   wrap.appendChild(row);
 }
 
-if (mode === 'folded') {
+if (mode === 'sakana_like') {
+  // GeminiHost 印を一切持たない通常 Web チャット（全アプリ既定自動送信 ON + 「入力欄を広げる」誤爆防止 + 無ラベル送信検出）
+  document.title = 'Sakana Like Chat';
+  document.body.innerHTML = `
+    <div class="header">
+      <div>Sakana Like Chat</div>
+      <div id="status">waiting</div>
+    </div>
+    <div class="main">
+      <div class="card">こんにちは。ここにメッセージを入力すると右上に展開ボタン、右下に無ラベル送信ボタンが有効になります。</div>
+    </div>
+    <div class="composer-wrap" id="composer" style="position:fixed;bottom:0;left:0;right:0;background:#292a2d;padding:10px 12px 14px 12px;border-top:1px solid #3c4043;">
+      <div style="position:relative;">
+        <textarea id="q" class="tall" aria-label="メッセージ" placeholder="メッセージを入力" style="width:100%;min-height:170px;height:170px;padding-right:52px;"></textarea>
+        <button id="expandBtn" type="button" aria-label="入力欄を広げる" style="display:none;position:absolute;top:8px;right:8px;width:36px;height:36px;border-radius:18px;border:none;background:#4a4d52;color:#fff;font-size:14px;">⤢</button>
+      </div>
+      <div class="bar-row" style="margin-top:8px;justify-content:space-between;align-items:center;">
+        <button id="leftTool" type="button" style="width:40px;height:40px;border-radius:20px;border:none;background:#3c4043;"></button>
+        <button id="sendBtn" type="button" disabled style="width:40px;height:40px;border-radius:20px;border:none;background:#8ab4f8;opacity:0.35;"></button>
+      </div>
+    </div>
+  `;
+  const ta = document.getElementById('q');
+  const expandBtn = document.getElementById('expandBtn');
+  const sendBtn = document.getElementById('sendBtn');
+  const leftTool = document.getElementById('leftTool');
+  const statusEl = document.getElementById('status');
+  expandBtn.onclick = () => badClick('expand_input');
+  leftTool.onclick = () => badClick('left_tool');
+  const syncSakana = () => {
+    const hasText = ta.value.trim().length > 0;
+    expandBtn.style.display = hasText ? 'inline-block' : 'none';
+    sendBtn.disabled = !hasText;
+    sendBtn.style.opacity = hasText ? '1' : '0.35';
+  };
+  ta.addEventListener('click', syncSakana);
+  ta.addEventListener('focus', syncSakana);
+  ta.addEventListener('input', syncSakana);
+  ta.addEventListener('paste', () => setTimeout(syncSakana, 20));
+  sendBtn.onclick = () => {
+    const val = ta.value;
+    statusEl.textContent = 'SUBMITTED:' + val;
+    sendEvent('submitted', { text: val });
+    ta.value = '';
+    syncSakana();
+  };
+} else if (mode === 'folded') {
   const wrap = document.getElementById('composer');
   const fold = document.createElement('button');
   fold.id = 'foldBtn';
