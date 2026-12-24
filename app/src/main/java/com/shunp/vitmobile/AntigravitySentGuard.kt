@@ -30,7 +30,7 @@ object AntigravitySentGuard {
     /** PC 側 /vit-stt/agy-sent で直近送信済みか照会する（必ずバックグラウンドスレッドから呼ぶ）。 */
     fun checkSentViaPc(ctx: Context, sentText: String, maxAgeSec: Int = 20): Boolean {
         val norm = normalize(sentText)
-        if (norm.length < 4) return false
+        if (norm.isEmpty()) return false
         val groqKey = Prefs.getGroqKey(ctx) ?: return false
         val token = VoiceRecorder.pcSttToken(groqKey)
         if (token.isBlank()) return false

@@ -140,6 +140,39 @@ object SendButtonMatcher {
         return elapsedSinceTapMs >= APP_RETAP_COOLDOWN_MS
     }
 
+    /**
+     * リタップ時に同じ spotKey を持つボタン候補が複数ある場合、前回タップ座標に最も近いものを選ぶ。
+     * 無ラベル候補（!hasSendLabel）は 48dp 以内の近傍のみ同一ボタンとみなし、左下の「＋」や上部メニュー誤爆を防ぐ。
+     */
+    fun pickClosestRetapIndex(
+        candidates: List<Pair<Box, Boolean>>,
+        prevButtonBounds: Box?,
+        density: Float
+     ): Int? {
+        if (candidates.isEmpty()) return null
+        if (prevButtonBounds == null || prevButtonBounds.isEmpty) {
+            return candidates.withIndex()
+                .filter { it.value.second && !it.value.first.isEmpty }
+                .maxByOrNull { it.value.first.centerY() }
+                ?.index
+        }
+        val maxUnlabelledDistPx = (density * 48f).toInt()
+        var bestIdx: Int? = null
+        var bestDist = Int.MAX_VALUE
+        for ((idx, pair) in candidates.withIndex()) {
+            val (box, hasSendLbl) = pair
+            if (box.isEmpty) continue
+            val dist = kotlin.math.abs(box.centerX() - prevButtonBounds.centerX()) +
+                kotlin.math.abs(box.centerY() - prevButtonBounds.centerY())
+            if (!hasSendLbl && dist > maxUnlabelledDistPx) continue
+            if (dist < bestDist) {
+                bestDist = dist
+                bestIdx = idx
+            }
+        }
+        return bestIdx
+    }
+
     internal fun isNewlyEnabled(
         c: SendCandidate,
         beforeSpots: List<BeforeSpot>,

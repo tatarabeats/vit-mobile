@@ -147,6 +147,12 @@ if grep -q "fallback ime_enter" autosend.log; then
   echo "FAILED: browser should never fallback to ime_enter (causes newline only)"
   exit 1
 fi
+sent_count=$(grep -c "sent (input cleared)" autosend.log || true)
+echo "sent_count=$sent_count"
+if [ "$sent_count" -gt 5 ]; then
+  echo "FAILED: sent (input cleared) logged multiple times per session ($sent_count > 5)"
+  exit 1
+fi
 
 echo "---- VIT_ACC ----"
 adb logcat -d -s VIT_ACC:D | tail -n 80 || true

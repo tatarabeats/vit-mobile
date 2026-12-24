@@ -2100,11 +2100,12 @@ class InputAccessibilityService : AccessibilityService() {
         var hadStopBeforeSend = false
         var nudgedDisabledComposer = false
         var recoveredAfterGone = false
+        var sentHandled = false
         var disabledWaitStartedMs = 0L
         val isAntigravity = asApp == GeminiHost.ANTIGRAVITY
 
         fun startDisabledPoll(elapsed: Long) {
-            if (session != autoEnterSession) return
+            if (sentHandled || session != autoEnterSession) return
             val nowPkg = currentPackage()
             if (nowPkg != null && !nowPkg.equals(pkg, ignoreCase = true)) {
                 diag("disabled-wait abort: app changed $pkg -> $nowPkg")
@@ -2130,10 +2131,11 @@ class InputAccessibilityService : AccessibilityService() {
                 val postDelays = listOf(150L, 450L, 950L, 1600L)
                 for ((pi, pd) in postDelays.withIndex()) {
                     handler.postDelayed({
-                        if (session != autoEnterSession) return@postDelayed
+                        if (sentHandled || session != autoEnterSession) return@postDelayed
                         val pPkg = currentPackage()
                         if (pPkg != null && !pPkg.equals(pkg, ignoreCase = true)) return@postDelayed
                         if (probe.isNotEmpty() && inputTextState(node, probe) == InputState.CLEARED) {
+                            sentHandled = true
                             diag("disabled-wait sent (input cleared) pkg=$pkg")
                             if (isAntigravity) scheduleAntigravityPostSubmitGuard(node, inserted, pkg, session)
                             else autoEnterSession++
@@ -2161,7 +2163,7 @@ class InputAccessibilityService : AccessibilityService() {
 
         for ((i, d) in delays.withIndex()) {
             handler.postDelayed({
-                if (session != autoEnterSession) return@postDelayed
+                if (sentHandled || session != autoEnterSession) return@postDelayed
                 // 待っている間に別のアプリへ移ったら、移った先のボタンは押さない
                 val nowPkg = currentPackage()
                 if (nowPkg != null && !nowPkg.equals(pkg, ignoreCase = true)) {
@@ -2171,6 +2173,7 @@ class InputAccessibilityService : AccessibilityService() {
                     return@postDelayed
                 }
                 if (acted && probe.isNotEmpty() && inputTextState(node, probe) == InputState.CLEARED) {
+                    sentHandled = true
                     diag("attempt=$i sent (input cleared) pkg=$pkg")
                     if (isAntigravity) {
                         scheduleAntigravityPostSubmitGuard(node, inserted, pkg, session)
@@ -2204,6 +2207,7 @@ class InputAccessibilityService : AccessibilityService() {
                     // 送信前から既に停止/キャンセルボタンが出ていた場合（生成中の2・3連投）は
                     // ボタン存在だけでは送信成功と誤認せず、入力欄の消去または安全な再クリックを待つ
                     if (!hadStopBeforeSend && hasNearbyStopOrCancelButton(root, inputBox)) {
+                        sentHandled = true
                         diag("attempt=$i sent (stop/cancel button appeared) pkg=$pkg")
                         if (isAntigravity) {
                             scheduleAntigravityPostSubmitGuard(node, inserted, pkg, session)
@@ -2225,7 +2229,7 @@ class InputAccessibilityService : AccessibilityService() {
                             diag("attempt=$i wait after node click elapsed=${elapsed}ms")
                             return@postDelayed
                         }
-                        val esc = escalateClickToGesture(key, i, root)
+                        val esc = escalateClickToGesture(key, i, root, lastTapRect)
                         when (esc.outcome) {
                             RetapOutcome.RETAPPED -> {
                                 actedViaClickOnly = false
@@ -2293,7 +2297,7 @@ class InputAccessibilityService : AccessibilityService() {
                                     diag("attempt=$i wait before fallback node click elapsed=${elapsed}ms")
                                     return@postDelayed
                                 }
-                                if (fallbackNodeClick(key, i, root)) {
+                                if (fallbackNodeClick(key, i, root, lastTapRect)) {
                                     triedFallbackClick = true
                                     return@postDelayed
                                 }
@@ -2494,28 +2498,51 @@ class InputAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /** 実タップ後に「貼り付けました」トースト等で吸われた場合のみ、600ms 待機後に1回だけ DOM ACTION_CLICK を試す */
-    private fun fallbackNodeClick(
+    /** 同じ spotKey を持つボタンの中から前回タップ位置に最も近い同一ボタンを取得する（無ラベル別ボタン誤爆防止） */
+    private fun findMatchingButtonForRetap(
+        root: AccessibilityNodeInfo?,
         key: String,
-        attempt: Int,
-        root: AccessibilityNodeInfo?
-    ): Boolean {
-        if (root == null) return false
-        var hit: AccessibilityNodeInfo? = null
-        fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || hit != null) return
+        prevRect: Rect?
+    ): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val matchedNodes = mutableListOf<AccessibilityNodeInfo>()
+        val candidates = mutableListOf<Pair<SendButtonMatcher.Box, Boolean>>()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var seen = 0
+        while (stack.isNotEmpty() && seen < 4000) {
+            val n = stack.removeLast()
+            seen++
             if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key) {
                 val rr = Rect()
                 n.getBoundsInScreen(rr)
                 if (rr.width() > 0 && rr.height() > 0) {
-                    hit = n
-                    return
+                    matchedNodes.add(n)
+                    candidates.add(
+                        SendButtonMatcher.Box(rr.left, rr.top, rr.right, rr.bottom) to
+                            hasSubtreeLabelMatch(n, 0, SendButtonMatcher::isSendLabel)
+                    )
                 }
             }
-            for (i in 0 until n.childCount) walk(n.getChild(i))
+            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
         }
-        walk(root)
-        val b = hit ?: return false
+        val prevBox = prevRect?.let { SendButtonMatcher.Box(it.left, it.top, it.right, it.bottom) }
+        val pickedIdx = SendButtonMatcher.pickClosestRetapIndex(
+            candidates = candidates,
+            prevButtonBounds = prevBox,
+            density = resources.displayMetrics.density
+        ) ?: return null
+        return matchedNodes.getOrNull(pickedIdx)
+    }
+
+    /** 実タップ後に「貼り付けました」トースト等で吸われた場合のみ、600ms 待機後に1回だけ DOM ACTION_CLICK を試す */
+    private fun fallbackNodeClick(
+        key: String,
+        attempt: Int,
+        root: AccessibilityNodeInfo?,
+        prevRect: Rect?
+    ): Boolean {
+        val b = findMatchingButtonForRetap(root, key, prevRect) ?: return false
         if (hasBadLabel(b) || !hasSubtreeLabelMatch(b, 0, SendButtonMatcher::isSendLabel)) {
             return false
         }
@@ -2528,24 +2555,11 @@ class InputAccessibilityService : AccessibilityService() {
     private fun escalateClickToGesture(
         key: String,
         attempt: Int,
-        root: AccessibilityNodeInfo?
+        root: AccessibilityNodeInfo?,
+        prevRect: Rect?
     ): RetapResult {
         if (root == null) return RetapResult(RetapOutcome.WAIT_COOLDOWN)
-        var hit: AccessibilityNodeInfo? = null
-        fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || hit != null) return
-            if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key) {
-                val rr = Rect()
-                n.getBoundsInScreen(rr)
-                if (rr.width() > 0 && rr.height() > 0) {
-                    hit = n
-                    return
-                }
-            }
-            for (i in 0 until n.childCount) walk(n.getChild(i))
-        }
-        walk(root)
-        val b = hit ?: run {
+        val b = findMatchingButtonForRetap(root, key, prevRect) ?: run {
             diag("attempt=$attempt escalate: same button gone")
             return RetapResult(RetapOutcome.WAIT_COOLDOWN)
         }
@@ -2580,21 +2594,7 @@ class InputAccessibilityService : AccessibilityService() {
         root: AccessibilityNodeInfo?
     ): RetapResult {
         if (root == null) return RetapResult(RetapOutcome.WAIT_COOLDOWN)
-        var hit: AccessibilityNodeInfo? = null
-        fun walk(n: AccessibilityNodeInfo?) {
-            if (n == null || hit != null) return
-            if (n.isClickable && n.isEnabled && n.isVisibleToUser && spotKey(n) == key) {
-                val rr = Rect()
-                n.getBoundsInScreen(rr)
-                if (rr.width() > 0 && rr.height() > 0) {
-                    hit = n
-                    return
-                }
-            }
-            for (i in 0 until n.childCount) walk(n.getChild(i))
-        }
-        walk(root)
-        val b = hit
+        val b = findMatchingButtonForRetap(root, key, lastTapRect)
         if (b == null) {
             diag("attempt=$attempt retap: same button gone")
             return RetapResult(RetapOutcome.GONE)

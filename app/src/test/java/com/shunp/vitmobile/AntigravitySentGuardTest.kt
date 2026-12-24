@@ -15,6 +15,7 @@ class AntigravitySentGuardTest {
 
     @Test fun normalizedEqualityIgnoresWhitespaceAndLineBreaks() {
         assertTrue(AntigravitySentGuard.sameNormalized("あいう\n  えお", "あいうえお"))
+        assertTrue(AntigravitySentGuard.shouldClearDuplicate("はい", "はい", confirmedSent = true))
         assertFalse(AntigravitySentGuard.sameNormalized("あいう", "あいうえ"))
         assertFalse(AntigravitySentGuard.sameNormalized("   ", "   "))
     }

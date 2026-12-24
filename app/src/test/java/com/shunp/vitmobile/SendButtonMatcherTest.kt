@@ -428,4 +428,30 @@ class SendButtonMatcherTest {
             )?.candidate?.key
         )
     }
+
+    @Test
+    fun unlabelledRetapPicksOnlyNearbySameButtonAndNeverDistantPlusOrMenu() {
+        // 無ラベル送信ボタンのリタップで、ツリー先頭にある上部メニューや左下「＋」を誤タップしない
+        val prevSend = Box(890, 2060, 998, 2168)
+        val topMenu = Box(36, 120, 144, 228) to false
+        val leftPlus = Box(90, 2060, 198, 2168) to false
+        val slightlyShiftedSend = Box(890, 2048, 998, 2156) to false
+
+        assertEquals(
+            2,
+            SendButtonMatcher.pickClosestRetapIndex(
+                candidates = listOf(topMenu, leftPlus, slightlyShiftedSend),
+                prevButtonBounds = prevSend,
+                density = density
+            )
+        )
+        // 送信ボタンが消えて上部メニューと左下「＋」だけ残っている場合は null（GONE 扱い）
+        assertNull(
+            SendButtonMatcher.pickClosestRetapIndex(
+                candidates = listOf(topMenu, leftPlus),
+                prevButtonBounds = prevSend,
+                density = density
+            )
+        )
+    }
 }

@@ -29,6 +29,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
     private val shizukuPermission by lazy { ShizukuSwipePermission(this) }
     private var leftToOtherApp = false
+    private var stoppedAtMs = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_YES
@@ -145,7 +146,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (leftToOtherApp) {
+        val longIdle = stoppedAtMs > 0L &&
+            (android.os.SystemClock.elapsedRealtime() - stoppedAtMs) >= 60_000L
+        stoppedAtMs = 0L
+        if (leftToOtherApp || longIdle) {
             leftToOtherApp = false
             selectHomeTab()
         }
@@ -157,6 +161,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         leftToOtherApp = pm?.isInteractive != false
+        stoppedAtMs = android.os.SystemClock.elapsedRealtime()
         shizukuPermission.stop()
         super.onStop()
     }
@@ -656,7 +661,8 @@ class MainActivity : AppCompatActivity() {
         try {
             if (file.exists()) file.useLines { lines ->
                 lines.forEach { line ->
-                    val sent = line.contains("sent (input cleared)")
+                    val sent = line.contains("sent (input cleared)") ||
+                        line.contains("sent (stop/cancel button appeared)")
                     val gaveUp = line.contains("gave up")
                     val notFound = line.contains("send button not found")
                     if (sent || gaveUp || notFound) {
