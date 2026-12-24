@@ -454,4 +454,47 @@ class SendButtonMatcherTest {
             )
         )
     }
+
+    @Test
+    fun fallbackClickRescuesUnlabelledSendInterceptedByPasteToastWithoutCancelMisclick() {
+        // 無ラベル APPEARED 送信ボタンが「貼り付けました」トーストに吸われて文字が残っている時は救出許可
+        assertTrue(
+            SendButtonMatcher.shouldAllowFallbackClick(
+                initialHadSendLabel = false,
+                currentHasSendLabel = false,
+                currentHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                inputStillHasText = true
+            )
+        )
+        // 元々 Send message ラベル付きだったボタンがラベル無し/停止ボタンに変わった時は絶対に押さない
+        assertFalse(
+            SendButtonMatcher.shouldAllowFallbackClick(
+                initialHadSendLabel = true,
+                currentHasSendLabel = false,
+                currentHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                inputStillHasText = true
+            )
+        )
+        // 停止ボタン出現中や文字消去済み時は押さない
+        assertFalse(
+            SendButtonMatcher.shouldAllowFallbackClick(
+                initialHadSendLabel = false,
+                currentHasSendLabel = false,
+                currentHasBadLabel = false,
+                hasNearbyStopOrCancelButton = true,
+                inputStillHasText = true
+            )
+        )
+        assertFalse(
+            SendButtonMatcher.shouldAllowFallbackClick(
+                initialHadSendLabel = false,
+                currentHasSendLabel = false,
+                currentHasBadLabel = false,
+                hasNearbyStopOrCancelButton = false,
+                inputStillHasText = false
+            )
+        )
+    }
 }

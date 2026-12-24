@@ -141,6 +141,24 @@ object SendButtonMatcher {
     }
 
     /**
+     * 実タップが「貼り付けました」トースト等に吸われて 600ms 後も文字が残っているとき、
+     * DOM ACTION_CLICK による1回限りの救出を許可してよいか判定する。
+     * 元々送信ラベルがあったボタンでラベルが消えた場合や、停止ボタン出現・文字消去時は Cancel 誤爆防止のため禁止し、
+     * 元々無ラベル（APPEARED/GUESS）だったボタンは文字が未送信のまま残っていて停止ボタンも無い時だけ救出する。
+     */
+    fun shouldAllowFallbackClick(
+        initialHadSendLabel: Boolean,
+        currentHasSendLabel: Boolean,
+        currentHasBadLabel: Boolean,
+        hasNearbyStopOrCancelButton: Boolean,
+        inputStillHasText: Boolean
+    ): Boolean {
+        if (!inputStillHasText || currentHasBadLabel || hasNearbyStopOrCancelButton) return false
+        if (initialHadSendLabel && !currentHasSendLabel) return false
+        return true
+    }
+
+    /**
      * リタップ時に同じ spotKey を持つボタン候補が複数ある場合、前回タップ座標に最も近いものを選ぶ。
      * 無ラベル候補（!hasSendLabel）は 48dp 以内の近傍のみ同一ボタンとみなし、左下の「＋」や上部メニュー誤爆を防ぐ。
      */

@@ -1950,6 +1950,7 @@ class InputAccessibilityService : AccessibilityService() {
         val isBrowser: Boolean,
         val viaActionClick: Boolean = false,
         val hadStopBeforeSend: Boolean = false,
+        val hadSendLabel: Boolean = true,
         val reason: SendButtonMatcher.PickReason = SendButtonMatcher.PickReason.BY_LABEL
     )
 
@@ -2096,6 +2097,7 @@ class InputAccessibilityService : AccessibilityService() {
         var retapCount = 0
         var actedIsBrowser = false
         var actedViaClickOnly = false
+        var actedHadSendLabel = true
         var triedFallbackClick = false
         var hadStopBeforeSend = false
         var nudgedDisabledComposer = false
@@ -2126,6 +2128,7 @@ class InputAccessibilityService : AccessibilityService() {
                 lastTapRect = hit.rect?.let { Rect(it) }
                 actedIsBrowser = hit.isBrowser
                 actedViaClickOnly = hit.viaActionClick
+                actedHadSendLabel = hit.hadSendLabel
                 hadStopBeforeSend = hit.hadStopBeforeSend
                 // 送信後の完了確認を続けて行う
                 val postDelays = listOf(150L, 450L, 950L, 1600L)
@@ -2297,7 +2300,18 @@ class InputAccessibilityService : AccessibilityService() {
                                     diag("attempt=$i wait before fallback node click elapsed=${elapsed}ms")
                                     return@postDelayed
                                 }
-                                if (fallbackNodeClick(key, i, root, lastTapRect)) {
+                                val stillHas = probe.isEmpty() || inputTextState(node, probe) == InputState.STILL_HAS
+                                val hasStopNow = !hadStopBeforeSend && hasNearbyStopOrCancelButton(root, inputBox)
+                                if (fallbackNodeClick(
+                                        key = key,
+                                        attempt = i,
+                                        root = root,
+                                        prevRect = lastTapRect,
+                                        initialHadSendLabel = actedHadSendLabel,
+                                        hasNearbyStopOrCancel = hasStopNow,
+                                        inputStillHasText = stillHas
+                                    )
+                                ) {
                                     triedFallbackClick = true
                                     return@postDelayed
                                 }
@@ -2317,6 +2331,7 @@ class InputAccessibilityService : AccessibilityService() {
                     lastTapRect = hit.rect?.let { Rect(it) }
                     actedIsBrowser = hit.isBrowser
                     actedViaClickOnly = hit.viaActionClick
+                    actedHadSendLabel = hit.hadSendLabel
                     hadStopBeforeSend = hit.hadStopBeforeSend
                 } else if (!nudgedDisabledComposer && i >= 2) {
                     val root = findAppRoot()
@@ -2540,14 +2555,26 @@ class InputAccessibilityService : AccessibilityService() {
         key: String,
         attempt: Int,
         root: AccessibilityNodeInfo?,
-        prevRect: Rect?
+        prevRect: Rect?,
+        initialHadSendLabel: Boolean,
+        hasNearbyStopOrCancel: Boolean,
+        inputStillHasText: Boolean
     ): Boolean {
         val b = findMatchingButtonForRetap(root, key, prevRect) ?: return false
-        if (hasBadLabel(b) || !hasSubtreeLabelMatch(b, 0, SendButtonMatcher::isSendLabel)) {
+        val currentHasSend = hasSubtreeLabelMatch(b, 0, SendButtonMatcher::isSendLabel)
+        val currentHasBad = hasBadLabel(b)
+        if (!SendButtonMatcher.shouldAllowFallbackClick(
+                initialHadSendLabel = initialHadSendLabel,
+                currentHasSendLabel = currentHasSend,
+                currentHasBadLabel = currentHasBad,
+                hasNearbyStopOrCancelButton = hasNearbyStopOrCancel,
+                inputStillHasText = inputStillHasText
+            )
+        ) {
             return false
         }
         val ok = b.isEnabled && b.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        diag("attempt=$attempt fallback gesture->node click=$ok")
+        diag("attempt=$attempt fallback gesture->node click=$ok hadSendLbl=$initialHadSendLabel")
         return ok
     }
 
@@ -2730,6 +2757,7 @@ class InputAccessibilityService : AccessibilityService() {
             return null
         }
         val (btn, reason) = found
+        val btnHasSendLabel = hasSubtreeLabelMatch(btn, 0, SendButtonMatcher::isSendLabel)
         val r = Rect()
         btn.getBoundsInScreen(r)
         if (isBrowser) {
@@ -2744,25 +2772,25 @@ class InputAccessibilityService : AccessibilityService() {
             val tapY = r.top + r.height() * 0.62f
             if (tapAt(tapX, tapY)) {
                 diag("attempt=$attempt gesture tap(browser) ok reason=$reason rect=$r desc=${btn.contentDescription} text=${btn.text}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false, hadStopBeforeSend = hasStop, reason = reason)
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = false, hadStopBeforeSend = hasStop, hadSendLabel = btnHasSendLabel, reason = reason)
             }
             if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 diag("attempt=$attempt node click(browser) ok reason=$reason rect=$r desc=${btn.contentDescription} text=${btn.text}")
-                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true, hadStopBeforeSend = hasStop, reason = reason)
+                return SendHit(spotKey(btn), Rect(r), true, viaActionClick = true, hadStopBeforeSend = hasStop, hadSendLabel = btnHasSendLabel, reason = reason)
             }
         }
 
         // 2) ノードのクリック
         if (btn.isEnabled && btn.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
             diag("attempt=$attempt node click ok reason=$reason rect=$r desc=${btn.contentDescription} text=${btn.text}")
-            return SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop, reason = reason)
+            return SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop, hadSendLabel = btnHasSendLabel, reason = reason)
         }
 
         // 3) 実際に指で触るのと同じタップ。
         //    Compose 製アプリは ACTION_CLICK を無視することがあるので、こちらが最後の手段
         val ok = tapAt(r.exactCenterX(), r.exactCenterY())
         diag("attempt=$attempt gesture tap=$ok reason=$reason rect=$r enabled=${btn.isEnabled} desc=${btn.contentDescription} text=${btn.text}")
-        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop, reason = reason) else null
+        return if (ok) SendHit(spotKey(btn), Rect(r), isBrowser, hadStopBeforeSend = hasStop, hadSendLabel = btnHasSendLabel, reason = reason) else null
     }
 
     private fun tapAt(x: Float, y: Float): Boolean {
